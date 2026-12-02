@@ -295,7 +295,12 @@ button.meter:hover { box-shadow: inset 0 0 0 1px var(--steel-l); }
 .meter[data-stale="true"] .m-reset::before { content: "stale \00B7  "; color: var(--yellow); }
 .meter.gen .m-name { color: var(--cyan); }
 .meter.gen[data-running="true"] { box-shadow: inset 0 0 0 1px var(--amber); }
-.meter.bare { justify-content: flex-start; gap: 4px; background: var(--steel-dd); }
+/* Title, chips and footnote must fit the card's content box (card height minus border and
+   padding, 47px at the default 60px): tight lines, and the chips never shrink (clipped). */
+.meter.bare { justify-content: flex-start; gap: 2px; background: var(--steel-dd); }
+.meter.bare .m-head, .meter.bare .m-foot { line-height: 13px; flex: none; }
+.meter.bare .chips { flex: none; }
+.meter.bare .chip-btn { line-height: 12px; }
 .meter.bare .m-name { color: var(--steel-ll); font-size: 11px; }
 .m-fine { overflow: hidden; text-overflow: ellipsis; text-transform: none; font-size: 11px; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; max-height: 20px; overflow: hidden; }
