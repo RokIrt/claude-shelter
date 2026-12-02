@@ -17,6 +17,7 @@ Claude Shelter turns it into something you can watch. It opens a small window sh
   - Waiting for you to answer: in the **control room**.
   - Session left alone for an hour: on the sofa in the **lounge**.
   - Gone for a day: it leaves the shelter.
+- **A staff bus runs on the surface.** New robots arrive on it and walk into the hatch house above the elevator; robots that have clocked off wait in the hatch house until three have gathered, then a bus takes them away. Up there, day and night take turns every 20 minutes.
 - **Work is visible.** Crates (what Claude reads) roll in on the belts, packages (what Claude writes) roll out, and the busier a machine is, the faster it runs.
 
 ### Your usage limits become the drama

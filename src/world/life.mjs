@@ -4,14 +4,16 @@
 // state machine:
 //
 //   stand   on a row's floor line, walking towards its target (or standing at its post)
-//   wait    queued at the shaft landing for the car (at the surface: an arrival not yet in view)
+//   bus     arriving: riding the staff bus, then walking from its door into the hatch house
+//   wait    queued at the shaft landing for the car (at the surface: inside the hatch house)
 //   board   walking into the car          car   riding          alight  walking out of the car
 //   ladder  shortcut: climbing the service ladder in the shaft when the car takes too long
 //
 // The target is recomputed every update from the resident's ResidentState: a post (control
 // console, lounge seat, machine workstation), a short visit to a machine (a foreman whose
-// agent switched model) or the exit (ride up to the surface and disappear). Posts come from
-// stable pools, so a resident keeps its seat or workstation while it stays.
+// agent switched model) or the exit (ride up to the surface, then wait in the hatch house for
+// the bus; see life-bus.mjs). Posts come from stable pools, so a resident keeps its seat or
+// workstation while it stays.
 //
 // Draw / pick / locate only read positions cached by update(), never the live layout, so a
 // render between a layout switch and the next update cannot go wrong (it draws nothing).
@@ -22,6 +24,8 @@ import { drawResident, drawWorkstation, drawBubble, SIT_DROP } from '../gfx/acto
 import { drawElevatorCar, drawElevatorDoors } from '../gfx/env.mjs';
 import { createCar, resetCar, stepCar, stopY, riderCount, CAP, RIDER_DX, OUT, DOWN, UP, CROSS } from './life-car.mjs';
 import { createItems } from './life-items.mjs';
+import { createBus, groundY } from './life-bus.mjs';
+import { daylight, isDark } from './daylight.mjs';
 
 const WALK = 36;            // px/s
 const HURRY = 56;           // px/s once a trip has taken a while
@@ -93,6 +97,7 @@ export function createLife() {
   let selId = null;                // id of the selected resident: its bubble always shows
   const car = createCar();
   const items = createItems();
+  const bus = createBus();
   const byId = new Map();          // id -> resident entity
   const list = [];                 // entities in arrival order
   const departed = new Set();      // ids that rode out but are still listed (done, lingering)
@@ -126,6 +131,7 @@ export function createLife() {
     for (const rm of L.rooms) if (rm.kind === 'machine') roomByModel.set(rm.modelKey, rm);
     resetCar(car, L);
     items.reset(L);
+    bus.reset(L);
     req = new Uint8Array(L.rows.length + 1);
   }
 
@@ -151,20 +157,23 @@ export function createLife() {
   // ───────────────────────────── residents ─────────────────────────────
 
   function makeResident(rs, placeNow) {
+    // Newcomers come by bus, except someone who was only waiting for one in the hatch house.
+    const viaBus = !placeNow && !bus.takeLeaver(rs.id);
     const r = {
       id: rs.id, seed: strSeed(rs.id), rs, seenFrame: frame,
-      leaving: false, arriving: !placeNow, gone: false,
-      mode: placeNow ? 'stand' : 'wait', stop: -1, x: L.shaft.cx, y: L.surfaceStopY, side: 1, facing: 1, moving: false,
+      leaving: false, arriving: !placeNow, gone: false, onBus: false,
+      mode: placeNow ? 'stand' : viaBus ? 'bus' : 'wait', stop: -1, x: L.shaft.cx, y: L.surfaceStopY, side: 1, facing: 1, moving: false,
       tStop: -1, tX: 0, tPose: 'idle', tFacing: 1, tKind: 'post', tRoom: null, tSig: -1, wsX: NaN,
       tripStart: t, arrived: false,
       pool: null, poolIdx: -1,
-      dest: -1, exitSide: 1, carSlot: -1, requestAt: t, waitSince: placeNow ? -1 : t, climbV: 0,
+      dest: -1, exitSide: 1, carSlot: -1, requestAt: t, waitSince: placeNow || viaBus ? -1 : t, climbV: 0,
       visit: null, visitStart: 0, visitUntil: Infinity, prevModelKey: rs.modelKey,
       cheerUntil: -1, lastBlockedAt: -1e9,
       lastIcon: rs.icon, lastStatus: rs.status, lastBlocked: rs.blocked, iconSince: t,
       vis: false, dx: 0, dy: 0, pose: 'idle', dfacing: 1, rank: 0,
     };
     byId.set(r.id, r); list.push(r);
+    if (viaBus) bus.board(r);
     return r;
   }
 
@@ -227,7 +236,7 @@ export function createLife() {
 
   function placeAtTarget(r) {
     if (r.carSlot >= 0 && car.slots[r.carSlot] === r) car.slots[r.carSlot] = null;
-    r.carSlot = -1;
+    r.carSlot = -1; r.onBus = false;
     r.mode = 'stand'; r.stop = r.tStop; r.x = r.tX; r.y = stopY(L, Math.max(-1, r.stop));
     r.side = sideOf(r.x); r.facing = r.tFacing;
     r.arrived = true; r.arriving = false; r.waitSince = -1;
@@ -239,6 +248,12 @@ export function createLife() {
     r.carSlot = -1; r.gone = true; r.vis = false;
     byId.delete(r.id);
     if (ids.has(r.id)) departed.add(r.id);
+  }
+
+  /** Reached the surface on the way out: wait in the hatch house for the bus. */
+  function toHouse(r) {
+    bus.addLeaver(r.id, setLook(r), t);
+    gone(r);
   }
 
   /** Walk towards x; true once there. */
@@ -271,6 +286,18 @@ export function createLife() {
     const speed = t - r.tripStart > HURRY_AFTER ? HURRY : WALK;
     r.moving = false;
     switch (r.mode) {
+      case 'bus':
+        if (r.onBus) {                                    // still riding: not in view
+          if (r.tStop < 0) { bus.cancel(r); gone(r); return; }
+          break;
+        }
+        r.y = groundY(L);
+        if (step(r, L.shaft.cx, WALK)) {
+          // Through the door: from here on it is an ordinary trip down, with a fresh clock.
+          r.mode = 'wait'; r.y = L.surfaceStopY; r.requestAt = t; r.waitSince = t; r.tripStart = t;
+          r.dest = r.tStop; r.exitSide = r.tStop < 0 ? 1 : sideOf(r.tX);
+        }
+        break;
       case 'stand':
         r.y = stopY(L, r.stop);
         if (canWalk(r)) {
@@ -283,7 +310,7 @@ export function createLife() {
       case 'wait':
         r.dest = r.tStop; r.exitSide = r.tStop < 0 ? 1 : sideOf(r.tX);
         if (r.stop < 0) {
-          if (r.tStop < 0) { gone(r); return; }           // left again before it ever came down
+          if (r.tStop < 0) { toHouse(r); return; }        // left again before it ever came down
           if (r.waitSince < 0) r.waitSince = t;
         } else {
           if (canWalk(r)) { r.mode = 'stand'; break; }
@@ -307,7 +334,7 @@ export function createLife() {
       case 'alight':
         r.y = stopY(L, r.stop);
         if (step(r, r.stop < 0 ? L.shaft.cx + G.CAR_W / 2 : landingX(r.exitSide), STEP_IN)) {
-          if (r.stop < 0) { gone(r); return; }
+          if (r.stop < 0) { toHouse(r); return; }
           r.mode = 'stand'; r.side = r.exitSide;
         }
         break;
@@ -316,7 +343,7 @@ export function createLife() {
         const ty = stopY(L, r.dest), d = ty - r.y, s = r.climbV * dt;
         if (Math.abs(d) <= s) {
           r.stop = r.dest;
-          if (r.stop < 0) { gone(r); return; }
+          if (r.stop < 0) { toHouse(r); return; }
           r.y = ty; r.mode = 'stand'; r.x = landingX(r.exitSide); r.side = r.exitSide;
         } else { r.y += d > 0 ? s : -s; r.moving = true; }
         break;
@@ -373,7 +400,7 @@ export function createLife() {
     for (const r of list) {
       if (r.mode === 'board') { r.mode = 'car'; r.x = slotX(r.carSlot); }
       else if (r.mode === 'alight') {
-        if (r.stop < 0) gone(r);
+        if (r.stop < 0) toHouse(r);
         else { r.mode = 'stand'; r.x = landingX(r.exitSide); r.side = r.exitSide; }
       }
     }
@@ -394,6 +421,10 @@ export function createLife() {
   function computeDrawState(r) {
     r.vis = true; r.dx = r.x; r.dy = r.y; r.dfacing = r.facing;
     switch (r.mode) {
+      case 'bus':
+        if (r.onBus) { r.vis = false; break; }
+        r.pose = 'walk'; floorList.push(r);
+        break;
       case 'stand':
         if (r.arrived && r.tKind !== 'exit') {
           r.dfacing = r.tFacing;
@@ -438,6 +469,7 @@ export function createLife() {
   const atStation = (r) => r.mode === 'stand' && r.arrived && r.tKind === 'post' && r.pool && r.pool.kind === 'machine';
 
   function bubbleShown(r) {
+    if (r.mode === 'bus') return false;   // no room for a bubble under the sky
     if (r.rs.blocked || r.arriving || r.leaving || r.cheerUntil > t) return true;
     if (selId === r.id) return true;
     if (!atStation(r)) return true;
@@ -469,8 +501,11 @@ export function createLife() {
       const st = c.state;
       if (!st || !c.layout) return;
       t = c.t; dt = c.dt; frame++;
-      const placeAll = c.relaid || !L || L.key !== c.layout.key;
-      if (placeAll) relay(c.layout);
+      // The very first population is not put in place like after a layout change: it arrives.
+      const first = !L;
+      const relaid = first || c.relaid || L.key !== c.layout.key;
+      if (relaid) relay(c.layout);
+      const placeAll = relaid && !first;
 
       mByKey.clear();
       for (const m of st.machines) mByKey.set(m.modelKey, m);
@@ -539,6 +574,7 @@ export function createLife() {
           }
         }
         if (stepCar(car, L, dt, req, busy)) finishTransfers();
+        bus.update(t, dt);
         for (const r of list) if (!r.gone) move(r);
       }
 
@@ -558,6 +594,7 @@ export function createLife() {
       if (!L || c.layout.key !== L.key) return;
       const tt = c.t;
       items.draw(fb, tt);
+      bus.drawBack(fb, tt, isDark(daylight(c.state.now)));
       // workstation furniture, then the residents on the floors
       for (const r of floorList) {
         if (r.wsX === r.wsX && r.tKind === 'post' && inRoom(r, r.tRoom)) {
@@ -567,6 +604,7 @@ export function createLife() {
         }
       }
       for (const r of floorList) drawResident(fb, r.dx, r.dy, tt, setLook(r));
+      bus.drawWalkers(fb, tt);
       // the car with its passengers, then anyone on the service ladder
       fb.setClip(0, CLIP_TOP, fb.w, fb.h - CLIP_TOP);
       car.look.door = car.door;
@@ -646,6 +684,7 @@ export function createLife() {
     debug() {
       return {
         car: { at: car.at, y: car.y, phase: car.phase, door: car.door, riders: car.slots.filter(Boolean).map((r) => r.id) },
+        bus: bus.debug(),
         residents: list.map((r) => ({
           id: r.id, mode: r.mode, stop: r.stop, x: r.x, y: r.y, vis: r.vis, arrived: r.arrived, leaving: r.leaving,
           tStop: r.tStop, tX: r.tX, tKind: r.tKind, tripStart: r.tripStart, pose: r.pose, pool: r.pool?.kind ?? null, poolIdx: r.poolIdx,
