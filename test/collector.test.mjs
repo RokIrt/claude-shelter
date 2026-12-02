@@ -8,6 +8,7 @@ import { test } from 'node:test';
 
 import { AgentTracker, clip } from '../src/collector/agents.mjs';
 import { buildModels, createCollector } from '../src/collector/collector.mjs';
+import { QuestionDesk } from '../src/collector/questions.mjs';
 import { claudeConfigDir, dataDirOf, loadConfig, normalizeConfig } from '../src/collector/config.mjs';
 import { LimitsTracker } from '../src/collector/limits.mjs';
 import { SampleStore, isReset } from '../src/collector/samples.mjs';
@@ -1066,6 +1067,38 @@ test('models: built-ins first, then extras, then whatever else is in use', () =>
   for (const m of models) assert.deepEqual(Object.keys(m).sort(), ['activeAgents', 'design', 'key', 'label', 'rate', 'style', 'tokens']);
 });
 
+test('collector: a question handed over by the hook shows on its session, answerable, until it is settled', (t) => {
+  const fx = fixture(t);
+  fx.session({ status: 'busy' });
+  fx.append(fx.transcript(), assistant({ at: T0 - 20_000, block: toolUse('Edit') }));
+  const desk = new QuestionDesk({ now: fx.now, waitMs: MIN });
+  t.after(() => desk.close());
+  const collector = createCollector({
+    configDir: fx.configDir, dataDir: path.join(path.dirname(fx.configDir), 'data'), now: fx.now, isAlive: fx.isAlive,
+    probe: async () => REPORT, usageIntervalMs: MIN, desk,
+  });
+  assert.equal(collector.tick().agents[0].question, null);
+  // The transcript does not have the question yet while the hook waits: the desk does.
+  desk.ask({ sessionId: SESSION, toolUseId: 'toolu_d1', input: ASK_INPUT });
+  desk.ask({ sessionId: 'another-session', toolUseId: 'toolu_d2', input: ASK_INPUT });
+  const [main] = collector.tick().agents;
+  assert.equal(main.status, 'waiting');
+  assert.equal(main.question.id, 'toolu_d1');
+  assert.equal(main.question.answerable, true);
+  assert.equal(main.question.expiresAt, T0 + MIN);
+  // A question of a session the shelter does not show cannot be answered here: after a few
+  // seconds it goes back to its terminal instead of waiting unseen.
+  assert.ok(desk.forSession('another-session'), 'not yet');
+  fx.t += 6_000;
+  collector.tick();
+  assert.equal(desk.forSession('another-session'), null, 'handed back');
+  assert.ok(desk.forSession(SESSION), 'a shown one keeps waiting');
+  desk.release('toolu_d1');
+  const [after] = collector.tick().agents;
+  assert.equal(after.question, null, 'released: back to the terminal');
+  assert.equal(after.status, 'working');
+});
+
 test('collector: fixture config dir in, contract Snapshot out', async (t) => {
   const fx = fixture(t);
   fx.session();
@@ -1141,12 +1174,12 @@ test('collector: its snapshots are accepted by derive()', async (t) => {
 
 test('config: defaults, overrides and bad values', (t) => {
   const root = tempDir(t);
-  assert.deepEqual(loadConfig(root), { port: null, usageIntervalSec: 60, extraModels: [] }, 'no file: defaults');
+  assert.deepEqual(loadConfig(root), { port: null, usageIntervalSec: 60, questionWaitSec: 60, extraModels: [] }, 'no file: defaults');
 
   const example = JSON.parse(fs.readFileSync(new URL('../shelter.config.example.json', import.meta.url), 'utf8'));
   fs.writeFileSync(path.join(root, 'shelter.config.json'), JSON.stringify(example));
   assert.deepEqual(loadConfig(root), {
-    port: 4780, usageIntervalSec: 60,
+    port: 4780, usageIntervalSec: 60, questionWaitSec: 60,
     extraModels: [{ key: 'nova', design: 'generic', label: 'Nova', match: 'nova', style: { accent: 41, accent2: 31, variant: 2 } }],
   });
 
@@ -1159,12 +1192,16 @@ test('config: defaults, overrides and bad values', (t) => {
   assert.equal(cfg.usageIntervalSec, 15, 'the probe interval has a floor');
   // a timer cannot wait longer than ~24.8 days; beyond that Node fires it at once, every time
   assert.equal(normalizeConfig({ usageIntervalSec: 3_000_000 }).usageIntervalSec, 3600, 'and a ceiling');
+  // a question waits in the shelter at most 90 s: the hook's own timeout is 120 s
+  assert.equal(normalizeConfig({ questionWaitSec: 30 }).questionWaitSec, 30);
+  assert.equal(normalizeConfig({ questionWaitSec: 600 }).questionWaitSec, 90);
+  assert.equal(normalizeConfig({ questionWaitSec: 1 }).questionWaitSec, 5);
   assert.deepEqual(cfg.extraModels, [{ key: 'nova', design: 'generic' }, { key: 'bad', design: 'generic' }]);
   assert.equal(warnings.length, 3);
 
   fs.writeFileSync(path.join(root, 'shelter.config.json'), '{ not json');
   const loadWarnings = [];
-  assert.deepEqual(loadConfig(root, (w) => loadWarnings.push(w)), { port: null, usageIntervalSec: 60, extraModels: [] });
+  assert.deepEqual(loadConfig(root, (w) => loadWarnings.push(w)), { port: null, usageIntervalSec: 60, questionWaitSec: 60, extraModels: [] });
   assert.equal(loadWarnings.length, 1);
 });
 

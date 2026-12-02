@@ -18,7 +18,7 @@ Claude Shelter turns it into something you can watch. It opens a small window sh
   - Session left alone for an hour: on the sofa in the **lounge**.
   - Gone for a day: it leaves the shelter.
 - **A staff bus runs on the surface.** New robots arrive on it and walk into the hatch house above the elevator; robots that have clocked off wait in the hatch house until three have gathered, then a bus takes them away. Up there, day and night take turns every 20 minutes.
-- **A question pops up in a speech bubble.** When an agent asks you something (a multiple-choice question in Claude Code), a comic-strip bubble appears over its head; click it to read the question and its options. You still answer in the terminal.
+- **A question pops up in a speech bubble.** When an agent asks you something (a multiple-choice question in Claude Code), a comic-strip bubble appears over its head; click it to read the question and its options. With the question hook installed (below) you can answer right there.
 - **Work is visible.** Crates (what Claude reads) roll in on the belts, packages (what Claude writes) roll out, and the busier a machine is, the faster it runs.
 
 ### Your usage limits become the drama
@@ -89,9 +89,10 @@ There is also a text version that fits in a terminal pane next to Claude Code:
 
 ## Your data stays on your computer
 
-- The shelter only reads files Claude Code already keeps on your machine (in `~/.claude`). It never changes them.
+- The shelter only reads files Claude Code already keeps on your machine (in `~/.claude`). It never changes them; only `npm run hook:install`, which you run yourself, adds one entry to your settings.
 - It runs a small web server that only your own computer can reach (`127.0.0.1`). Nothing is uploaded anywhere.
 - To read your usage limits it asks the Claude Code command line (`claude -p /usage`) about once a minute. That does not send a prompt to Claude.
+- The one exception to read-only: if you install the question hook, answers you send from the shelter page go to the waiting Claude Code session. Without the hook, nothing in the shelter can change anything.
 
 ## Try it
 
@@ -117,12 +118,28 @@ You can switch between your live data and the demo scenarios from the **Controls
 
 Sound effects are off by default; turn them on with the **Sound** button.
 
+## Answer agents' questions in the shelter
+
+When Claude Code asks you a multiple-choice question, the shelter can take it: click the speech bubble, pick an answer and send it, and the agent carries on. This needs a small hook in your Claude Code settings:
+
+```sh
+npm run hook:install      # adds the hook to ~/.claude/settings.json (a backup is kept)
+npm run hook:uninstall    # takes it out again
+```
+
+Sessions started after installing use it. How it behaves:
+
+- While the shelter waits for your click, the question is **not** shown in the terminal. It waits up to 60 seconds (`questionWaitSec`), or until you press **Answer in terminal**; then the terminal asks as usual.
+- If the shelter is not running, the hook steps aside at once and nothing changes.
+- Only the shelter page itself can send answers, and only answers that match the question's options (or your own words).
+
 ## Settings
 
 Copy `shelter.config.example.json` to `shelter.config.json` to change:
 
 - `port`: the web server's port (default `4780`)
 - `usageIntervalSec`: how often to read your usage limits (default every `60` seconds, at least `15`, at most `3600`)
+- `questionWaitSec`: how long a question waits for your answer in the shelter before the terminal asks it (default `60`, at most `90`)
 - `extraModels`: give other models their own name, colours and machine design
 
 ## How it works (for the curious)

@@ -76,6 +76,9 @@ function setLive(next) {
   }
 }
 
+/** The answer settles the question on the server; the next snapshot shows it within a second. */
+function refreshSoon() { setTimeout(refreshSafely, 50); }
+
 function refreshState() {
   if (settings.source.kind === 'sim') {
     snapshot = scenarioSnapshot(settings.source.name, (performance.now() - simStart) / 1000, Date.now());
@@ -114,6 +117,17 @@ const ui = createUI({
     setMuted(muted) { settings.muted = !!muted; audio.setMuted(settings.muted); if (!settings.muted) audio.unlock(); },
     setLayout(mode) { settings.layout = mode; fit(); },
     select,
+    /** Answer (or hand back) an agent's question; the server passes it to the waiting hook. */
+    async answerQuestion(body) {
+      try {
+        const res = await fetch('/api/answer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        if (res.ok) { refreshSoon(); return { ok: true }; }
+        const why = await res.json().catch(() => null);
+        return { ok: false, error: why?.error ?? `The server said ${res.status}.` };
+      } catch {
+        return { ok: false, error: 'No connection to the shelter server.' };
+      }
+    },
   },
 });
 

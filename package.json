@@ -13,6 +13,8 @@
     "sim": "node server.mjs --sim tour",
     "tui": "node bin/shelter-tui.mjs",
     "test": "node --test test/*.test.mjs",
-    "snap": "node tools/snap.mjs"
+    "snap": "node tools/snap.mjs",
+    "hook:install": "node bin/shelter-hook.mjs install",
+    "hook:uninstall": "node bin/shelter-hook.mjs uninstall"
   }
 }

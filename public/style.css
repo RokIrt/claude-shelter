@@ -398,6 +398,19 @@ button.alert:hover { background: var(--steel-dd); }
 .i-ask .q-opts .sub { display: block; color: var(--steel-d); }
 .i-ask .fine { color: var(--steel-d); }
 .i-ask .q-where { border-top: 1px dashed var(--steel-l); padding-top: 4px; }
+.i-ask fieldset.q-item { margin: 0; padding: 0; border: 0; min-width: 0; }
+.i-ask .q-pick { list-style: none; padding-left: 0; }
+.i-ask .q-pick label { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 6px; align-items: baseline; cursor: pointer; padding: 2px 4px; border-radius: 3px; }
+.i-ask .q-pick label:hover { background: var(--cream); }
+.i-ask .q-pick input { margin: 0; accent-color: var(--amber-d); }
+.i-ask .q-pick .sub { grid-column: 2; }
+.i-ask .q-other { width: 100%; padding: 3px 5px; color: var(--ink); background: #fff; border: 1px solid var(--steel-l); border-radius: 3px; }
+.i-ask .q-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.i-ask .q-actions .btn { padding: 3px 8px; border: 2px solid var(--black); border-radius: 3px; }
+.i-ask .q-send { background: var(--amber-l); color: var(--black); font-weight: 700; }
+.i-ask .q-back { background: var(--steel-ll); color: var(--black); }
+.i-ask .q-actions .btn:disabled { opacity: 0.55; cursor: default; }
+.i-ask .q-status:empty { display: none; }
 .i-row[data-tone="good"] dd { color: var(--green-l); }
 .i-row[data-tone="warn"] dd { color: var(--yellow); }
 .i-row[data-tone="crit"] dd { color: var(--orange); }

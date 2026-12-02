@@ -32,7 +32,8 @@ function item(raw) {
 /**
  * @typedef {{header:string|null, question:string, multiSelect:boolean,
  *            options:{label:string, description:string|null}[]}} QuestionItem
- * @typedef {{id:string, at:number|null, items:QuestionItem[]}} Question
+ * @typedef {{id:string, at:number|null, items:QuestionItem[], answerable?:true, expiresAt?:number}} Question
+ *   answerable: handed over by the shelter's hook, so it can be answered in the shelter until expiresAt
  */
 
 /**
@@ -53,5 +54,9 @@ export function normalizeQuestion(input, id, at) {
     if (items.length >= QUESTION_LIMITS.items) break;
   }
   if (!items.length) return null;
-  return { id, at: Number.isFinite(at) ? at : null, items };
+  const out = { id, at: Number.isFinite(at) ? at : null, items };
+  // Asked through the shelter's hook: it can be answered by clicking, until expiresAt.
+  if (input.answerable === true) out.answerable = true;
+  if (input.answerable === true && Number.isFinite(input.expiresAt)) out.expiresAt = input.expiresAt;
+  return out;
 }
