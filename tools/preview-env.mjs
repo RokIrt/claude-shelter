@@ -9,12 +9,13 @@ import { drawText } from '../src/gfx/font.mjs';
 import * as G from '../src/gfx/geom.mjs';
 import * as ENV from '../src/gfx/env.mjs';
 import { savePng } from './png.mjs';
+import { outPath } from './main.mjs';
 
 const args = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const what = args[0] ?? 'all';
 const T = Number(args[1] ?? 1.3);
 const REAL = process.argv.includes('--real');
-const out = (name) => new URL(`../out/env-${name}.png`, import.meta.url).pathname;
+const out = (name) => outPath(`../out/env-${name}.png`, import.meta.url);
 
 let ACT = null, MACH = null, POW = null;
 if (REAL) {

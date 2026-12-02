@@ -17,6 +17,7 @@ import { createWorld } from '../src/world/world.mjs';
 import { scenarioSnapshot } from '../src/shared/scenarios.mjs';
 import { derive, diffStates } from '../src/shared/derive.mjs';
 import { savePng } from './png.mjs';
+import { isMain, outPath } from './main.mjs';
 
 /**
  * Step a world through a scenario and grab frames.
@@ -68,7 +69,7 @@ export function tile(frames, crop, cols = frames.length) {
   return out;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   const args = process.argv.slice(2);
   const pos = [], opt = {};
   for (let i = 0; i < args.length; i++) {
@@ -80,7 +81,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const crop = opt.crop ? opt.crop.split(',').map(Number) : null;
   const { frames: fbs, states } = grabFrames({ scenario, tSec: Number(t), layout, warmupSec: Number(opt.warmup ?? 20), frames, step: Number(opt.step ?? 0.2) });
   const img = tile(fbs, crop, Number(opt.cols ?? fbs.length));
-  const path = opt.out ?? new URL(`../out/scene-${scenario}-${t}-${layout}.png`, import.meta.url).pathname;
+  const path = opt.out ?? outPath(`../out/scene-${scenario}-${t}-${layout}.png`, import.meta.url);
   const s = states[states.length - 1];
   console.log(savePng(img, path, Number(opt.scale ?? 3)), `${img.w}x${img.h}`, `power=${s.power}`, `reactor=${s.reactor.status}`, s.machines.map((m) => `${m.modelKey}:${m.status}`).join(' '));
 }

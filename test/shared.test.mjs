@@ -39,6 +39,44 @@ test('estimateRate ignores readings outside the lookback and discounts idle time
   assert.ok(r > 5 && r < 15, `idle time should lower the rate from 20, got ${r}`);
 });
 
+test('estimateRate gives the true average of a bursty workday, whatever the hour', () => {
+  // 1.5 %/h from 09:00 to 17:00, nothing at night: 12 % a day, 0.5 %/h on average.
+  // Readings every minute in whole percents, as the plan reports them.
+  const day0 = Date.UTC(2026, 10, 2);
+  const pct = (t) => {
+    const d = Math.floor((t - day0) / DAY), h = ((t - day0) % DAY) / HOUR;
+    return Math.floor(d * 12 + Math.min(8, Math.max(0, h - 9)) * 1.5);
+  };
+  const samples = [];
+  for (let t = day0; t <= day0 + 5 * DAY; t += MIN) samples.push({ at: t, percent: pct(t) });
+  for (let hour = 0; hour < 24; hour++) {
+    const now = day0 + 4 * DAY + hour * HOUR;
+    const r = estimateRate(samples.filter((s) => s.at <= now), now, { scope: 'weekly' });
+    assert.ok(Math.abs(r - 0.5) <= 0.075, `at ${hour}:00 the weekly rate is ${r} %/h, expected 0.5 ± 15 %`);
+  }
+});
+
+test('estimateRate does not extrapolate a weekly window from a few minutes of history', () => {
+  // One whole-percent tick in the first 12 minutes must not predict the week.
+  const tick = [{ at: NOW - 12 * MIN, percent: 40 }, { at: NOW - 5 * MIN, percent: 41 }, { at: NOW, percent: 41 }];
+  assert.equal(estimateRate(tick, NOW, { scope: 'weekly' }), null);
+  assert.equal(estimateRate(tick, NOW, { scope: 'model' }), null);
+  const twoHours = [{ at: NOW - 2 * HOUR, percent: 40 }, { at: NOW, percent: 42 }];
+  assert.equal(estimateRate(twoHours, NOW, { scope: 'weekly' }), null, 'two hours is still too little for a week');
+  const fourHours = [{ at: NOW - 4 * HOUR, percent: 40 }, { at: NOW, percent: 42 }];
+  assert.equal(estimateRate(fourHours, NOW, { scope: 'weekly' }), 0.5);
+  // the session window keeps its short minimum
+  assert.equal(estimateRate([{ at: NOW - 12 * MIN, percent: 40 }, { at: NOW, percent: 42 }], NOW, { scope: 'session' }), 10);
+});
+
+test('estimateRate reads a reading from before the lookback as the level at its start', () => {
+  // Compacted history keeps only the ends of a flat stretch: 12 % from 30 hours ago until now.
+  assert.equal(estimateRate([{ at: NOW - 30 * HOUR, percent: 12 }, { at: NOW, percent: 12 }], NOW, { scope: 'weekly' }), 0);
+  // flat since 30 hours ago, then 2 % in the last two hours: 2 % over the 24-hour lookback
+  const rose = [{ at: NOW - 30 * HOUR, percent: 10 }, { at: NOW - 2 * HOUR, percent: 10 }, { at: NOW, percent: 12 }];
+  assert.equal(estimateRate(rose, NOW, { scope: 'weekly' }), 0.083);
+});
+
 test('projectLimit: the spec examples', () => {
   // "Fable machine projected to overheat in 2 hours"
   const fable = projectLimit(row({ percent: 80, ratePctPerHour: 10 }), NOW);

@@ -8,11 +8,12 @@ import { drawText } from '../src/gfx/font.mjs';
 import { drawMachine, MACHINE_ANCHORS } from '../src/gfx/machines.mjs';
 import * as FX from '../src/gfx/fx.mjs';
 import { savePng } from './png.mjs';
+import { outPath } from './main.mjs';
 
 const ALL = ['fable', 'opus', 'sonnet', 'haiku', 'generic'];
 const which = process.argv[2] && process.argv[2] !== 'all' ? [process.argv[2]] : ALL;
 const SCALE = Number(process.argv[3] ?? 4);
-const out = (name) => new URL(`../out/machines-${name}.png`, import.meta.url).pathname;
+const out = (name) => outPath(`../out/machines-${name}.png`, import.meta.url);
 
 const MW = 88, MH = 48, PAD = 6, CW = MW + PAD * 2, CH = MH + 16;
 const STYLE = { accent: C.PINK, accent2: C.TEAL, variant: 1 };

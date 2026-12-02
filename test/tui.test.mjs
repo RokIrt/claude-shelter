@@ -255,6 +255,30 @@ test('hand-built states: >100%, no readings, nulls, 0/9 machines, 40 residents, 
   assert.doesNotThrow(() => renderCompact(EDGE.empty));
 });
 
+test('every string from a snapshot is cleaned on the way to the terminal, via derive', () => {
+  // A snapshot can come from another server (--url): nothing in it may reach the terminal raw.
+  const evil = '\x1b[2J\x1b]0;pwned\x07';
+  const money = scenarioSnapshot('generator', 30, NOW);
+  money.limits.extra = { enabled: true, utilization: 0.4, usedCredits: 2000, monthlyLimit: 5000, currency: 'X\x1b[2J' };   // erase screen, as a wrongly measured span or raw
+  const text = scenarioSnapshot('busy', 30, NOW);
+  text.limits.error = `err${evil}`;
+  for (const a of text.agents) { a.name = `n${evil}`; a.task = `t${evil}`; a.tool = `T${evil}`; a.project = `p${evil}`; }
+  for (const m of text.models) m.label = `L${evil}`;
+  for (const r of text.limits.rows) r.label = `R${evil}`;
+  for (const [name, snap, shows] of [['currency', money, /20\.00 X/], ['labels and names', text, /n /]]) {
+    const state = derive(snap, { now: NOW });
+    for (const [cols, rows] of [[60, 40], [100, 50]]) {
+      for (const color of [true, false]) {
+        const lines = renderCompact(state, { cols, rows, color });
+        const out = (color ? lines.map(stripAnsi) : lines).join('\n');
+        if (cols === 100) assert.match(out, shows, `${name}: the hostile string is on screen`);
+        assert.doesNotMatch(out, /[\x00-\x08\x0b-\x1f\x7f]/, `${name} ${cols}x${rows} color=${color}: a control character reached the terminal`);
+        checkSize(lines, cols, rows, `${name} ${cols}x${rows}`);
+      }
+    }
+  }
+});
+
 test('missing allowance data says so instead of showing 0%', () => {
   const text = renderCompact(EDGE['no readings yet'], { cols: 48, rows: 24, color: false }).join('\n');
   assert.match(text, /Session .*no data/);

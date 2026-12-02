@@ -1,9 +1,15 @@
 // History of allowance readings, kept on disk so burn-rate forecasts survive restarts.
+//
+// Kept small: the plan is read every minute or so, but most readings repeat the one before
+// (the percentage is whole and moves slowly). A run of identical readings is stored as its
+// first and last reading only, which is all a forecast needs: a reading holds until the next
+// (see estimateRate in shared/forecast.mjs). And only two days are kept, a day more than the
+// longest lookback, plus the reading that gives the level at the cut.
 import fs from 'node:fs';
 import path from 'node:path';
 
 const HOUR = 3_600_000;
-export const KEEP_MS = 8 * 24 * HOUR;
+export const KEEP_MS = 2 * 24 * HOUR;
 export const SAMPLES_FILE = 'usage-samples.json';
 
 /**
@@ -25,6 +31,8 @@ export function isReset(prev, next) {
   if (prev.resetsAt == null || next.resetsAt == null) return dropped;
   return next.resetsAt - prev.resetsAt > HOUR && (dropped || prev.resetsAt <= next.at);
 }
+
+const same = (a, b) => a && b && a.percent === b.percent && a.resetsAt === b.resetsAt;
 
 const isSample = (s) => s && Number.isFinite(s.at) && Number.isFinite(s.percent)
   && (s.resetsAt === null || Number.isFinite(s.resetsAt));
@@ -77,9 +85,18 @@ export class SampleStore {
     const prev = row.samples[row.samples.length - 1];
     if (prev && sample.at <= prev.at) return;   // the clock went backwards; keep history ordered
     if (isReset(prev, sample)) row.windowStart = sample.at;
-    row.samples.push({ at: sample.at, percent: sample.percent, resetsAt: sample.resetsAt });
+    const n = row.samples.length;
+    // The middle of a run of identical readings says nothing: move the run's end instead.
+    if (n >= 2 && same(prev, sample) && same(row.samples[n - 2], sample) && row.samples[n - 2].at >= row.windowStart) {
+      prev.at = sample.at;
+    } else {
+      row.samples.push({ at: sample.at, percent: sample.percent, resetsAt: sample.resetsAt });
+    }
+    // Drop what is older than keepMs, except the last reading before the cut: it is the level there.
     const oldest = sample.at - this.keepMs;
-    if (row.samples[0].at < oldest) row.samples = row.samples.filter((s) => s.at >= oldest);
+    let cut = 0;
+    while (cut + 1 < row.samples.length && row.samples[cut + 1].at <= oldest) cut++;
+    if (cut > 0) row.samples = row.samples.slice(cut);
   }
 
   /** Readings of the row's current window only: the ones a forecast may use. */

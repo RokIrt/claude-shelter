@@ -639,7 +639,8 @@ function generatorRow(ctx, g) {
   const f = ctx.frame;
   const used = gen.utilization == null ? null : clamp(gen.utilization, 0, 1) * 100;
   // Credit amounts arrive in minor units of the currency (cents for USD).
-  const money = (minor) => (gen.currency === 'USD' ? `$${(minor / 100).toFixed(2)}` : `${(minor / 100).toFixed(2)}${gen.currency ? ' ' + gen.currency : ''}`);
+  const cur = clean(gen.currency ?? '').slice(0, 3);   // from the plan (or another server): never raw
+  const money = (minor) => (cur === 'USD' ? `$${(minor / 100).toFixed(2)}` : `${(minor / 100).toFixed(2)}${cur ? ' ' + cur : ''}`);
   const credits = gen.usedCredits != null && gen.monthlyLimit != null ? `${money(gen.usedCredits)} of ${money(gen.monthlyLimit)}` : null;
   const state = gen.running
     ? sp('RUNNING', C.AMBER_L, { b: true, em: true })

@@ -7,6 +7,8 @@ export const DEFAULT_PORT = 4780;
 export const DEFAULT_USAGE_INTERVAL_SEC = 60;
 /** The usage probe starts a CLI process; never let a config make it hammer the plan API. */
 export const MIN_USAGE_INTERVAL_SEC = 15;
+/** ... nor make it so long that the readings are useless (and the timer overflows). */
+export const MAX_USAGE_INTERVAL_SEC = 3600;
 export const CONFIG_FILE = 'shelter.config.json';
 
 const DESIGNS = new Set(['fable', 'opus', 'sonnet', 'haiku', 'generic']);
@@ -70,7 +72,7 @@ export function normalizeConfig(raw, warn = () => {}) {
   }
   if (raw.usageIntervalSec != null) {
     const n = Number(raw.usageIntervalSec);
-    if (Number.isFinite(n) && n > 0) cfg.usageIntervalSec = Math.max(MIN_USAGE_INTERVAL_SEC, n);
+    if (Number.isFinite(n) && n > 0) cfg.usageIntervalSec = Math.min(MAX_USAGE_INTERVAL_SEC, Math.max(MIN_USAGE_INTERVAL_SEC, n));
     else warn(`"usageIntervalSec" must be a positive number; using ${DEFAULT_USAGE_INTERVAL_SEC}`);
   }
   if (Array.isArray(raw.extraModels)) {

@@ -372,16 +372,23 @@ export function createUI({ root, actions }) {
   }
 
   function renderTop() {
-    const kind = src?.kind ?? (state?.source === 'simulation' ? 'sim' : 'live');
+    // The server itself may be playing a simulation (`--sim`): what it sends says so, and that
+    // wins over how this page is connected, or fake fires would pass for real usage.
+    const serverSim = src?.kind !== 'sim' && state?.source === 'simulation';
+    const kind = src?.kind === 'sim' || serverSim || (!src && state?.source === 'simulation') ? 'sim' : 'live';
     srcBadge.dataset.kind = kind;
     if (kind === 'sim') {
-      const name = src?.name ?? state?.scenario ?? 'tour';
+      const name = (serverSim ? state.scenario : src?.name ?? state?.scenario) ?? 'tour';
       const info = SCENARIO_INFO[name];
       const label = info?.label ?? name;
-      text(srcLong, `Simulation: ${label}`);
-      text(srcShort, `Sim: ${label}`);
-      srcBadge.dataset.status = 'sim';
-      attr(srcBadge, 'title', `Simulated data, not your real usage. ${info?.blurb ?? ''}`.trim());
+      const link = serverSim && liveStatus !== 'ok' ? liveStatus : null;   // the server's link still matters
+      text(srcLong, `Simulation: ${label}${serverSim ? ' (server)' : ''}${link ? ` · ${LIVE_TEXT[link] ?? link}` : ''}`);
+      text(srcShort, `Sim: ${label}${link ? ` ${LIVE_SHORT[link] ?? ''}` : ''}`);
+      srcBadge.dataset.status = link ?? 'sim';
+      attr(srcBadge, 'title', serverSim
+        ? `The server was started with --sim: it plays a simulation, not your real usage. ${info?.blurb ?? ''}`.trim()
+        : `Simulated data, not your real usage. ${info?.blurb ?? ''}`.trim());
+      if (serverSim) text(srcBlurb, `The server is playing the "${label}" simulation (started with --sim), not reading your real usage.`);
     } else {
       const ls = liveStatus ?? 'connecting';
       text(srcLong, `Live · ${LIVE_TEXT[ls] ?? ls}`);
@@ -516,7 +523,8 @@ export function createUI({ root, actions }) {
     const stale = !!s && s.telemetry.known && s.telemetry.stale;
     show(staleTag, stale);
     meters.dataset.stale = stale ? 'true' : 'false';
-    if (stale) text(staleTag, s.telemetry.at != null ? `Stale: last reading ${T.formatDuration(s.now - s.telemetry.at)} ago` : 'Stale readings');
+    // Real age (wall clock): without a server link the state is a frozen picture, its `now` stands still.
+    if (stale) text(staleTag, s.telemetry.at != null ? `Stale: last reading ${T.formatDuration(Date.now() - s.telemetry.at)} ago` : 'Stale readings');
   }
 
   function waitingText() {

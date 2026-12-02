@@ -464,7 +464,13 @@ export function createAudio() {
     /** Continuous soundscape from the latest ShelterState (machine hum, alarms, sirens). */
     update(next) {
       state = next ?? null;
-      try { if (running()) applyBed(); } catch { /* never throw */ }
+      try {
+        if (!running()) return;
+        // No state (the live link is lost): the soundscape fades out instead of holding its
+        // last chord, so a siren does not keep wailing about a moment that has passed.
+        glide(bed.gain, state ? 0.9 : 0, state ? 0.4 : 0.8);
+        applyBed();
+      } catch { /* never throw */ }
     },
 
     /** One-shot sounds for a ShelterEvent (arrival chime, breaker trip, reset jingle...). */

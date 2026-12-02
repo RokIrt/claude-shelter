@@ -121,7 +121,7 @@ Sound effects are off by default; turn them on with the **Sound** button.
 Copy `shelter.config.example.json` to `shelter.config.json` to change:
 
 - `port`: the web server's port (default `4780`)
-- `usageIntervalSec`: how often to read your usage limits (default every `60` seconds, at least `15`)
+- `usageIntervalSec`: how often to read your usage limits (default every `60` seconds, at least `15`, at most `3600`)
 - `extraModels`: give other models their own name, colours and machine design
 
 ## How it works (for the curious)
