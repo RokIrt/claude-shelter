@@ -639,7 +639,8 @@ function generatorRow(ctx, g) {
   const f = ctx.frame;
   const used = gen.utilization == null ? null : clamp(gen.utilization, 0, 1) * 100;
   // Credit amounts arrive in minor units of the currency (cents for USD).
-  const money = (minor) => (gen.currency === 'USD' ? `$${(minor / 100).toFixed(2)}` : `${(minor / 100).toFixed(2)}${gen.currency ? ' ' + gen.currency : ''}`);
+  const cur = clean(gen.currency ?? '').slice(0, 3);   // from the plan (or another server): never raw
+  const money = (minor) => (cur === 'USD' ? `$${(minor / 100).toFixed(2)}` : `${(minor / 100).toFixed(2)}${cur ? ' ' + cur : ''}`);
   const credits = gen.usedCredits != null && gen.monthlyLimit != null ? `${money(gen.usedCredits)} of ${money(gen.monthlyLimit)}` : null;
   const state = gen.running
     ? sp('RUNNING', C.AMBER_L, { b: true, em: true })
@@ -689,6 +690,12 @@ const ageText = (ms) => {
 function activityOf(ctx, r) {
   if (r.blocked) return sp('BLOCKED', K.bad, { b: true, em: true });
   if (r.status === 'done') return sp('clocking out', K.dim);
+  if (r.question) {
+    // What it asks, in its own short words (the header), else the start of the question.
+    const it = r.question.items[0];
+    const what = clean(it.header ?? it.question).replace(/[?.!:]+$/, '');
+    return sp(`? ${what}`, K.warn, { b: true });
+  }
   if (r.status === 'waiting' || r.stale) {
     const idle = Number.isFinite(r.lastActiveAt) ? ` ${ageText(ctx.now - r.lastActiveAt)}` : '';
     return sp(`${r.mood === 'sleepy' ? 'asleep' : 'waiting'}${idle}`, K.dim);
@@ -700,6 +707,7 @@ function activityOf(ctx, r) {
 function crewGlyph(ctx, r) {
   const g = sp(ROLE_GLYPH[r.role] ?? 'o', ctx.accentOf(r.modelKey), { b: r.status === 'working' });
   if (r.blocked) return [g, sp('!', K.bad, { b: true, em: true })];
+  if (r.question) return [g, sp('?', K.warn, { b: true })];
   if ((r.status === 'waiting' || r.stale) && r.mood === 'sleepy') return [g, sp('z', K.dim)];
   return [g];
 }

@@ -14,6 +14,7 @@ import { scenarioSnapshot } from '../src/shared/scenarios.mjs';
 import { derive, diffStates } from '../src/shared/derive.mjs';
 import { savePng } from './png.mjs';
 import { lifeDebug } from '../src/world/life.mjs';
+import { isMain } from './main.mjs';
 
 const EPOCH = 1_794_790_000_000;
 
@@ -103,7 +104,7 @@ function trace(scenario, layout, t0, t1) {
   console.log(`worst time to post: ${worst.toFixed(1)} s, ladder shortcuts: ${ladders}`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   const [mode, scenario = 'busy', layout = 'full', t0 = '0', t1 = '30', ...rest] = process.argv.slice(2);
   if (mode === 'strip') {
     const [every = '0.5', out = 'out/life-strip.png', crop, scale = '2', cols = '3', from = t0] = rest;

@@ -11,6 +11,7 @@ import { createWorld } from '../src/world/world.mjs';
 import { scenarioSnapshot } from '../src/shared/scenarios.mjs';
 import { derive, diffStates } from '../src/shared/derive.mjs';
 import { savePng } from './png.mjs';
+import { isMain, outPath } from './main.mjs';
 
 /** Step a fresh world through a scenario and return {world, fb, state}. */
 export function runScenario({ scenario = 'tour', tSec = 30, layout = 'full', warmupSec = 20, whatIf = 1, fps = 30 } = {}) {
@@ -34,9 +35,9 @@ export function runScenario({ scenario = 'tour', tSec = 30, layout = 'full', war
   return { world, fb, state };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   const [scenario = 'tour', tSec = '30', layout = 'full', out, scale = '3', warmup = '20'] = process.argv.slice(2);
   const { fb, state } = runScenario({ scenario, tSec: Number(tSec), layout, warmupSec: Number(warmup) });
-  const path = out ?? new URL(`../out/snap-${scenario}-${tSec}-${layout}.png`, import.meta.url).pathname;
+  const path = out ?? outPath(`../out/snap-${scenario}-${tSec}-${layout}.png`, import.meta.url);
   console.log(savePng(fb, path, Number(scale)), `${fb.w}x${fb.h}`, `power=${state.power}`, state.alerts[0]?.text ?? '');
 }

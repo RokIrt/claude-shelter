@@ -419,6 +419,7 @@ export function createAudio() {
       case 'agent_arrived': return shot('arrive', 0.16, 1.5, 0.35, (t) => ding(t, 1 + 0.06 * ((lastShot.size + Math.floor(t * 7)) % 3)));
       case 'agent_left': return shot('left', 0.2, 1.1, 0.3, chime);
       case 'agent_model_changed': return shot('model', 0.25, 0.3, 0.25, (t) => clunk(t));
+      case 'agent_asked': return shot('ask', 1, 1.6, 0, (t) => { ding(t, 1); ding(t + 0.14, 1.26); });   // "ding-ding?": a question for you
       case 'limit_warning': return shot(`warn:${scope}:${e.modelKey ?? ''}`, 1, 0.4, 0, chirp);
       case 'limit_reached':
         if (scope === 'weekly') return shot('reach:weekly', 2, 3.2, 0, explosion);
@@ -464,7 +465,13 @@ export function createAudio() {
     /** Continuous soundscape from the latest ShelterState (machine hum, alarms, sirens). */
     update(next) {
       state = next ?? null;
-      try { if (running()) applyBed(); } catch { /* never throw */ }
+      try {
+        if (!running()) return;
+        // No state (the live link is lost): the soundscape fades out instead of holding its
+        // last chord, so a siren does not keep wailing about a moment that has passed.
+        glide(bed.gain, state ? 0.9 : 0, state ? 0.4 : 0.8);
+        applyBed();
+      } catch { /* never throw */ }
     },
 
     /** One-shot sounds for a ShelterEvent (arrival chime, breaker trip, reset jingle...). */

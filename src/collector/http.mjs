@@ -1,6 +1,14 @@
 // The local web server: snapshot API, server-sent events, static files. Node `http` only.
 // The snapshot is private telemetry, so this is built to be reachable from this machine's
 // own browser and nothing else.
+//
+// Two POST endpoints let an agent's question be answered from the shelter (with a desk,
+// src/collector/questions.mjs; live mode only):
+//   /api/hook/ask  the shelter's hook hands over a question and waits (long poll) for the
+//                  answer; only a local client that is not a browser (no Origin header)
+//   /api/answer    the page answers or releases it; only this server's own page (its Origin)
+// Both take JSON only: a cross-site form cannot send it, and a cross-site fetch would need a
+// CORS preflight, which is never granted.
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -91,11 +99,18 @@ export function resolveStatic(projectRoot, pathname) {
 }
 
 /**
- * @param {{projectRoot:string, getSnapshot:()=>object, getHealth?:()=>object}} opts
  * @returns {{server:http.Server, listen:(port:number)=>Promise<number>,
  *            broadcast:(snapshot:object)=>void, close:()=>Promise<void>, clients:Set}}
  */
-export function createApp({ projectRoot, getSnapshot, getHealth = () => ({}) }) {
+/** Largest POST body accepted. */
+export const MAX_BODY = 64 * 1024;
+
+/**
+ * @param {{projectRoot:string, getSnapshot:()=>object, getHealth?:()=>object,
+ *          desk?:import('./questions.mjs').QuestionDesk|null, onChange?:()=>void}} opts
+ *   desk: open questions (answering from the shelter); onChange: a question was asked or settled
+ */
+export function createApp({ projectRoot, getSnapshot, getHealth = () => ({}), desk = null, onChange = () => {} }) {
   const clients = new Set();
   let port = 0;
 
@@ -118,9 +133,10 @@ export function createApp({ projectRoot, getSnapshot, getHealth = () => ({}) }) 
       } catch { /* 'null' and other non-URLs */ }
       if (!isLocalHost(originHost, port)) return text(res, 403, 'Forbidden: cross-origin request');
     }
+    const pathname = (req.url ?? '/').split(/[?#]/, 1)[0];
+    if (pathname === '/api/hook/ask' || pathname === '/api/answer') return post(req, res, pathname, origin);
     if (req.method !== 'GET' && req.method !== 'HEAD') return text(res, 405, 'Method not allowed', { Allow: 'GET, HEAD' });
 
-    const pathname = (req.url ?? '/').split(/[?#]/, 1)[0];
     if (pathname === '/api/snapshot') return json(res, 200, getSnapshot());
     if (pathname === '/api/health') return json(res, 200, { ok: true, ...getHealth() });
     if (pathname === '/api/events') return events(req, res);
@@ -133,6 +149,61 @@ export function createApp({ projectRoot, getSnapshot, getHealth = () => ({}) }) 
       send(res, 200, MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream', data);
     });
   });
+
+  /** The two POST endpoints: checks first, then the JSON body, then the action. */
+  function post(req, res, pathname, origin) {
+    if (req.method !== 'POST') return text(res, 405, 'Method not allowed', { Allow: 'POST' });
+    const fromHook = pathname === '/api/hook/ask';
+    if (fromHook ? origin !== undefined || req.headers['x-shelter-hook'] !== '1' : origin === undefined) {
+      return text(res, 403, fromHook ? 'Forbidden: only the shelter hook may ask' : 'Forbidden: only the shelter page may answer');
+    }
+    if (!/^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '')) return text(res, 415, 'Send JSON');
+    let size = 0;
+    const chunks = [];
+    let refused = false;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY) { if (!refused) { refused = true; text(res, 413, 'Too large'); } return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (refused) return;
+      let body;
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch {
+        return text(res, 400, 'Not JSON');
+      }
+      if (fromHook) hookAsk(req, res, body);
+      else pageAnswer(res, body);
+    });
+  }
+
+  /** The hook waits here until the question is answered, released or times out. */
+  function hookAsk(req, res, body) {
+    const asked = desk?.ask({ sessionId: body?.session_id, toolUseId: body?.tool_use_id, input: body?.tool_input });
+    if (!asked) return json(res, 200, { release: true });
+    onChange();
+    let open = true;
+    // Claude Code stopped waiting (hook timeout, interrupt): withdraw the question.
+    res.on('close', () => { if (open) desk.cancel(asked.question.id); });
+    asked.done.then((result) => {
+      open = false;
+      onChange();
+      if (!res.writableEnded && !res.destroyed) json(res, 200, result ?? { release: true });
+    });
+  }
+
+  function pageAnswer(res, body) {
+    if (!desk) return json(res, 404, { error: 'Answering from the shelter needs the live server' });
+    const id = typeof body?.id === 'string' ? body.id : '';
+    if (body?.release === true) {
+      return desk.release(id) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'That question is no longer open.' });
+    }
+    const result = desk.answer(id, body?.answers);
+    if (result.ok) return json(res, 200, { ok: true });
+    return json(res, result.error === 'unknown' ? 404 : 400, { error: result.message });
+  }
 
   function events(req, res) {
     res.writeHead(200, {

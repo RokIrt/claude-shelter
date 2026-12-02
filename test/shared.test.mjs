@@ -4,6 +4,7 @@ import { estimateRate, projectLimit, heatOf, formatDuration, formatCountdown, fo
 import { derive, diffStates, speedOf } from '../src/shared/derive.mjs';
 import { scenarioSnapshot, SCENARIOS, SCENARIO_INFO } from '../src/shared/scenarios.mjs';
 import { modelKeyOf, modelDef } from '../src/shared/models.mjs';
+import { normalizeQuestion, QUESTION_LIMITS } from '../src/shared/question.mjs';
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 86_400_000;
 const NOW = 1_794_790_000_000;
@@ -37,6 +38,123 @@ test('estimateRate ignores readings outside the lookback and discounts idle time
   const burst = [{ at: NOW - 60 * MIN, percent: 10 }, { at: NOW - 30 * MIN, percent: 20 }];
   const r = estimateRate(burst, NOW, { scope: 'session' });
   assert.ok(r > 5 && r < 15, `idle time should lower the rate from 20, got ${r}`);
+});
+
+test('estimateRate gives the true average of a bursty workday, whatever the hour', () => {
+  // 1.5 %/h from 09:00 to 17:00, nothing at night: 12 % a day, 0.5 %/h on average.
+  // Readings every minute in whole percents, as the plan reports them.
+  const day0 = Date.UTC(2026, 10, 2);
+  const pct = (t) => {
+    const d = Math.floor((t - day0) / DAY), h = ((t - day0) % DAY) / HOUR;
+    return Math.floor(d * 12 + Math.min(8, Math.max(0, h - 9)) * 1.5);
+  };
+  const samples = [];
+  for (let t = day0; t <= day0 + 5 * DAY; t += MIN) samples.push({ at: t, percent: pct(t) });
+  for (let hour = 0; hour < 24; hour++) {
+    const now = day0 + 4 * DAY + hour * HOUR;
+    const r = estimateRate(samples.filter((s) => s.at <= now), now, { scope: 'weekly' });
+    assert.ok(Math.abs(r - 0.5) <= 0.075, `at ${hour}:00 the weekly rate is ${r} %/h, expected 0.5 ± 15 %`);
+  }
+});
+
+test('estimateRate does not extrapolate a weekly window from a few minutes of history', () => {
+  // One whole-percent tick in the first 12 minutes must not predict the week.
+  const tick = [{ at: NOW - 12 * MIN, percent: 40 }, { at: NOW - 5 * MIN, percent: 41 }, { at: NOW, percent: 41 }];
+  assert.equal(estimateRate(tick, NOW, { scope: 'weekly' }), null);
+  assert.equal(estimateRate(tick, NOW, { scope: 'model' }), null);
+  const twoHours = [{ at: NOW - 2 * HOUR, percent: 40 }, { at: NOW, percent: 42 }];
+  assert.equal(estimateRate(twoHours, NOW, { scope: 'weekly' }), null, 'two hours is still too little for a week');
+  const fourHours = [{ at: NOW - 4 * HOUR, percent: 40 }, { at: NOW, percent: 42 }];
+  assert.equal(estimateRate(fourHours, NOW, { scope: 'weekly' }), 0.5);
+  // the session window keeps its short minimum
+  assert.equal(estimateRate([{ at: NOW - 12 * MIN, percent: 40 }, { at: NOW, percent: 42 }], NOW, { scope: 'session' }), 10);
+});
+
+test('estimateRate reads a reading from before the lookback as the level at its start', () => {
+  // Compacted history keeps only the ends of a flat stretch: 12 % from 30 hours ago until now.
+  assert.equal(estimateRate([{ at: NOW - 30 * HOUR, percent: 12 }, { at: NOW, percent: 12 }], NOW, { scope: 'weekly' }), 0);
+  // flat since 30 hours ago, then 2 % in the last two hours: 2 % over the 24-hour lookback
+  const rose = [{ at: NOW - 30 * HOUR, percent: 10 }, { at: NOW - 2 * HOUR, percent: 10 }, { at: NOW, percent: 12 }];
+  assert.equal(estimateRate(rose, NOW, { scope: 'weekly' }), 0.083);
+});
+
+test('normalizeQuestion keeps a well-formed AskUserQuestion and trims what is too long', () => {
+  const long = 'x'.repeat(1000);
+  const q = normalizeQuestion({
+    questions: [
+      { question: `  Pick   a\nname ${long}`, header: 'A very long header indeed', multiSelect: true,
+        options: [{ label: 'One', description: long }, { label: '' }, { description: 'no label' }, 'junk', { label: 'Two' }] },
+      { question: '' , options: [{ label: 'skipped: no question' }] },
+      ...Array.from({ length: 6 }, (_, i) => ({ question: `Q${i}?`, options: [{ label: 'a' }, { label: 'b' }] })),
+    ],
+  }, 'toolu_x', NOW);
+  assert.equal(q.id, 'toolu_x');
+  assert.equal(q.at, NOW);
+  assert.equal(q.items.length, QUESTION_LIMITS.items, 'at most four questions, as AskUserQuestion allows');
+  const [first] = q.items;
+  assert.ok(first.question.startsWith('Pick a name x'), 'whitespace collapsed to one line');
+  assert.ok(first.question.length <= QUESTION_LIMITS.question);
+  assert.ok(first.header.length <= QUESTION_LIMITS.header);
+  assert.equal(first.multiSelect, true);
+  assert.deepEqual(first.options.map((o) => o.label), ['One', 'Two']);
+  assert.ok(first.options[0].description.length <= QUESTION_LIMITS.description);
+  assert.equal(first.options[1].description, null);
+  assert.equal(q.items[1].question, 'Q0?');
+  assert.equal(normalizeQuestion(q, q.id, q.at).items.length, q.items.length, 'normalising a normalised question changes nothing');
+  assert.deepEqual(normalizeQuestion({ items: q.items }, 'toolu_x', NOW), q, 'the normalised shape is accepted too');
+});
+
+test('normalizeQuestion: no questions, no question', () => {
+  for (const input of [null, undefined, 'text', [], {}, { questions: [] }, { questions: [{ question: '' }] }, { questions: [null, 5] }]) {
+    assert.equal(normalizeQuestion(input, 'toolu_x', NOW), null, JSON.stringify(input));
+  }
+});
+
+test('derive: a resident with an open question carries it and waits in the control room', () => {
+  const snap = scenarioSnapshot('calm', 50, NOW);
+  const main = snap.agents.find((a) => a.id === 'sim-main-1');
+  main.status = 'waiting'; main.activity = 'idle';
+  main.question = { id: 'toolu_q', at: NOW - 1000, items: [{ header: 'Deploy', question: 'Deploy now?', multiSelect: false, options: [{ label: 'Yes', description: null }, { label: 'No', description: 'Later' }] }] };
+  const r = derive(snap, { now: NOW }).residents.find((x) => x.id === 'sim-main-1');
+  assert.equal(r.place, 'control');
+  assert.equal(r.icon, 'ask');
+  assert.deepEqual(r.question, main.question);
+  // a question asked hours ago still waits for the user: it stays at the console, not in the lounge
+  const docs = snap.agents.find((a) => a.id === 'sim-main-2');   // a session of its own, quiet for 3 hours
+  docs.status = 'waiting'; docs.lastActiveAt = NOW - 3 * HOUR; docs.question = { ...main.question, id: 'toolu_old' };
+  const old = derive(snap, { now: NOW }).residents.find((x) => x.id === 'sim-main-2');
+  assert.equal(old.place, 'control');
+  assert.equal(old.icon, 'ask');
+  // a hostile or broken question from a snapshot is cleaned or dropped, never trusted
+  main.question = { id: 'toolu_q', items: 'nope' };
+  assert.equal(derive(snap, { now: NOW }).residents.find((x) => x.id === 'sim-main-1').question, null);
+  // everyone else has none
+  assert.ok(derive(scenarioSnapshot('busy', 30, NOW), { now: NOW }).residents.every((x) => x.question === null));
+});
+
+test('a new question is an event and an alert that points at the agent who asks', () => {
+  const snap = scenarioSnapshot('calm', 50, NOW);   // the simulation asks nothing at this point
+  const before = derive(snap, { now: NOW });
+  const docs = snap.agents.find((a) => a.id === 'sim-main-2');
+  docs.question = { id: 'toolu_a', at: NOW, items: [{ header: 'Deploy', question: 'Deploy the docs site now?', multiSelect: false, options: [{ label: 'Yes', description: null }] }] };
+  const asked = derive(snap, { now: NOW + 1000 });
+  assert.deepEqual(diffStates(before, asked).filter((e) => e.type === 'agent_asked'), [{ type: 'agent_asked', id: 'sim-main-2' }]);
+  assert.deepEqual(diffStates(asked, derive(snap, { now: NOW + 2000 })).filter((e) => e.type === 'agent_asked'), [], 'the same question is not news twice');
+  docs.question = { ...docs.question, id: 'toolu_b' };
+  assert.equal(diffStates(asked, derive(snap, { now: NOW + 3000 })).filter((e) => e.type === 'agent_asked').length, 1, 'a next question is');
+  const alert = asked.alerts.find((a) => a.scope === 'agent');
+  assert.deepEqual(alert, { id: 'agent:sim-main-2:toolu_a', level: 'warn', scope: 'agent', modelKey: null, agentId: 'sim-main-2', text: 'docs-site asks: Deploy the docs site now?' });
+  assert.ok(!before.alerts.some((a) => a.scope === 'agent'));
+});
+
+test('the simulation has an agent asking a question part of the time, but not in a rush', () => {
+  const asking = (name, t) => derive(scenarioSnapshot(name, t, NOW), { now: NOW }).residents.filter((r) => r.question);
+  const [docs] = asking('calm', 20);
+  assert.equal(docs?.id, 'sim-main-2', 'the docs session asks');
+  assert.equal(docs.place, 'control');
+  assert.ok(docs.question.items[0].options.length >= 2);
+  assert.equal(asking('calm', 50).length, 0, 'and later it has its answer');
+  assert.equal(asking('busy', 20).length, 0, 'everyone is busy working');
 });
 
 test('projectLimit: the spec examples', () => {

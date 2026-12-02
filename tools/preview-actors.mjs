@@ -10,9 +10,10 @@ import * as G from '../src/gfx/geom.mjs';
 import * as ACT from '../src/gfx/actors.mjs';
 import * as ENV from '../src/gfx/env.mjs';
 import { savePng } from './png.mjs';
+import { outPath } from './main.mjs';
 
 const which = process.argv[2] ?? 'all';
-const out = (name) => new URL(`../out/actors-${name}.png`, import.meta.url).pathname;
+const out = (name) => outPath(`../out/actors-${name}.png`, import.meta.url);
 
 const ROLES = ['foreman', 'programmer', 'researcher', 'reviewer', 'operator'];
 const POSES = ['idle', 'walk', 'work', 'read', 'inspect', 'sit', 'panic', 'cheer', 'ride'];

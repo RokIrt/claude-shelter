@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createCollector } from './src/collector/collector.mjs';
 import { DEFAULT_PORT, claudeConfigDir, dataDirOf, loadConfig, parsePort } from './src/collector/config.mjs';
 import { LOOPBACK, createApp } from './src/collector/http.mjs';
+import { QuestionDesk } from './src/collector/questions.mjs';
 
 export const PROJECT_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const TICK_MS = 1000;
@@ -76,6 +77,7 @@ export async function startServer(options = {}) {
   const startedAt = Date.now();
   let source;      // { tick(): Snapshot, stop(): void }
   let watching;
+  let desk = null; // open questions from the AskUserQuestion hook (live only)
   if (options.sim != null) {
     const { SCENARIOS, scenarioSnapshot } = await import('./src/shared/scenarios.mjs');
     const name = options.sim || SCENARIOS[0];
@@ -84,7 +86,9 @@ export async function startServer(options = {}) {
     watching = `simulation "${name}" (no live telemetry, no usage probes)`;
   } else {
     const configDir = claudeConfigDir(env);
+    desk = new QuestionDesk({ waitMs: config.questionWaitSec * 1000 });
     const collector = createCollector({
+      desk,
       configDir,
       dataDir: dataDirOf(projectRoot, env),
       usageIntervalMs: config.usageIntervalSec * 1000,
@@ -92,7 +96,7 @@ export async function startServer(options = {}) {
       warn: (msg) => console.warn(`[shelter] ${msg}`),
     });
     collector.start();
-    source = { tick: collector.tick, stop: collector.stop };
+    source = { tick: collector.tick, stop: () => { collector.stop(); desk.close(); } };
     watching = `${configDir} (sessions, transcripts, subagents); plan usage every ${config.usageIntervalSec} s via \`claude -p /usage\``;
   }
 
@@ -104,8 +108,17 @@ export async function startServer(options = {}) {
     throw e;
   }
   let tickFailed = false;
+  /** Show a change now (a question asked or settled) rather than at the next tick. */
+  const refresh = () => {
+    try {
+      snapshot = source.tick();
+      app.broadcast(snapshot);
+    } catch { /* the ticker reports it */ }
+  };
   const app = createApp({
     projectRoot,
+    desk,
+    onChange: () => setImmediate(refresh),
     getSnapshot: () => snapshot,
     getHealth: () => ({
       v: snapshot.v,
@@ -117,6 +130,7 @@ export async function startServer(options = {}) {
       limitsAt: snapshot.limits.at,
       limitsStale: snapshot.limits.stale,
       listeners: app.clients.size,
+      questions: desk ? desk.pending().length : 0,
     }),
   });
 

@@ -46,12 +46,12 @@ function startSource(src) {
     liveStatus = 'connecting';
     live = new EventSource('/api/events');
     live.onmessage = (e) => {
-      try { snapshot = JSON.parse(e.data); liveStatus = 'ok'; } catch { /* ignore a bad frame */ }
+      try { snapshot = JSON.parse(e.data); setLive('ok'); } catch { /* ignore a bad frame */ }
     };
     live.onerror = () => {
       // Never connected: there is no telemetry server behind this page.
       if (liveStatus === 'connecting' && !snapshot) { liveStatus = 'unavailable'; stopLive(); startSource({ kind: 'sim', name: 'tour' }); ui.notify('No live telemetry server: showing the simulation.'); }
-      else liveStatus = 'lost';
+      else setLive('lost');
     };
   }
   ui.setSource({ ...settings.source, liveStatus, scenarios: SCENARIOS });
@@ -60,18 +60,44 @@ function startSource(src) {
   history.replaceState(null, '', url);
 }
 
+/** The server sends a snapshot every second; this long without one and the link is lost. */
+const LIVE_SILENT_MS = 6_000;
+const MAX_PENDING_EVENTS = 100;
+
+/** Track the live link. Losing it and getting it back are both news to the user. */
+function setLive(next) {
+  if (next === liveStatus) return;
+  const was = liveStatus;
+  liveStatus = next;
+  if (next === 'lost') ui.notify('Lost the connection to the shelter server: showing the last reading until it is back.');
+  if (next === 'ok' && was === 'lost') {
+    prevState = null;   // what happened in the gap is not replayed as sound
+    ui.notify('Reconnected to the shelter server.');
+  }
+}
+
+/** The answer settles the question on the server; the next snapshot shows it within a second. */
+function refreshSoon() { setTimeout(refreshSafely, 50); }
+
 function refreshState() {
   if (settings.source.kind === 'sim') {
     snapshot = scenarioSnapshot(settings.source.name, (performance.now() - simStart) / 1000, Date.now());
+  } else if (snapshot && liveStatus === 'ok' && Date.now() - snapshot.at > LIVE_SILENT_MS) {
+    setLive('lost');   // still connected, but nothing arrives any more
   }
   if (!snapshot) return;
-  state = derive(snapshot, { now: Date.now(), whatIf: settings.whatIf });
+  // Without a live link the last snapshot is shown as what it is: a picture of that moment,
+  // marked stale, not a present that keeps ageing (agents drifting off, countdowns running).
+  const lost = settings.source.kind === 'live' && liveStatus === 'lost';
+  const shown = lost ? { ...snapshot, limits: { ...snapshot.limits, stale: true, error: 'No connection to the shelter server' } } : snapshot;
+  state = derive(shown, { now: lost ? snapshot.at : Date.now(), whatIf: settings.whatIf });
   const events = diffStates(prevState, state);
   // The first state after a (re)connect is not news: do not replay arrivals as sound.
   if (prevState) for (const e of events) audio.event(e);
   pendingEvents.push(...events);
+  if (pendingEvents.length > MAX_PENDING_EVENTS) pendingEvents.splice(0, pendingEvents.length - MAX_PENDING_EVENTS);
   prevState = state;
-  audio.update(state);
+  audio.update(lost ? null : state);   // no alarms for a picture of the past
   ui.update(state, { liveStatus });
 }
 
@@ -91,6 +117,17 @@ const ui = createUI({
     setMuted(muted) { settings.muted = !!muted; audio.setMuted(settings.muted); if (!settings.muted) audio.unlock(); },
     setLayout(mode) { settings.layout = mode; fit(); },
     select,
+    /** Answer (or hand back) an agent's question; the server passes it to the waiting hook. */
+    async answerQuestion(body) {
+      try {
+        const res = await fetch('/api/answer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        if (res.ok) { refreshSoon(); return { ok: true }; }
+        const why = await res.json().catch(() => null);
+        return { ok: false, error: why?.error ?? `The server said ${res.status}.` };
+      } catch {
+        return { ok: false, error: 'No connection to the shelter server.' };
+      }
+    },
   },
 });
 
@@ -129,26 +166,35 @@ window.addEventListener('pointerdown', () => audio.unlock(), { once: true });
 // ── main loop ───────────────────────────────────────────────────────────────
 let fb = new Framebuffer(world.size.w, world.size.h);
 let last = performance.now();
-let sinceRefresh = 1;
+
+// The data runs on a timer, not on animation frames: a hidden tab gets no frames, but its
+// alerts, screen-reader announcements and sound must still follow what happens.
+function refreshSafely() {
+  try { refreshState(); } catch (e) { console.error('[shelter] refresh failed', e); }
+}
 
 function frame(nowMs) {
-  const dt = Math.min(0.1, (nowMs - last) / 1000);
-  last = nowMs;
-  sinceRefresh += dt;
-  if (sinceRefresh >= 0.25) { sinceRefresh = 0; refreshState(); }
-
-  world.update(dt, state, pendingEvents);
-  pendingEvents = [];
-  const { w, h } = world.size;
-  if (fb.w !== w || fb.h !== h) { fb = new Framebuffer(w, h); fit(); }
-  world.render(fb);
-  presenter.present(fb);
-  if (selection) ui.track?.(world.locate(selection), { scale, canvas });
-  requestAnimationFrame(frame);
+  try {
+    const dt = Math.min(0.1, (nowMs - last) / 1000);
+    last = nowMs;
+    world.update(dt, state, pendingEvents);
+    pendingEvents = [];
+    const { w, h } = world.size;
+    if (fb.w !== w || fb.h !== h) { fb = new Framebuffer(w, h); fit(); }
+    world.render(fb);
+    presenter.present(fb);
+    if (selection) ui.track?.(world.locate(selection), { scale, canvas });
+  } catch (e) {
+    console.error('[shelter] frame failed', e);   // one bad frame must not stop the shelter
+  } finally {
+    requestAnimationFrame(frame);
+  }
 }
 
 startSource(settings.source);
 fit();
+refreshSafely();
+setInterval(refreshSafely, 250);
 requestAnimationFrame(frame);
 
 // Handy for debugging from the console.

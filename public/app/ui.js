@@ -94,6 +94,7 @@ function limitBar(cls = '') {
  *   setMuted(muted:boolean):void,
  *   setLayout(mode:'auto'|'full'|'compact'):void,
  *   select(pick:object|null):void,
+ *   answerQuestion(body:{id:string, answers?:{labels:string[], text:string}[], release?:true}):Promise<{ok:boolean, error?:string}>,
  * }}} opts
  */
 export function createUI({ root, actions }) {
@@ -372,16 +373,23 @@ export function createUI({ root, actions }) {
   }
 
   function renderTop() {
-    const kind = src?.kind ?? (state?.source === 'simulation' ? 'sim' : 'live');
+    // The server itself may be playing a simulation (`--sim`): what it sends says so, and that
+    // wins over how this page is connected, or fake fires would pass for real usage.
+    const serverSim = src?.kind !== 'sim' && state?.source === 'simulation';
+    const kind = src?.kind === 'sim' || serverSim || (!src && state?.source === 'simulation') ? 'sim' : 'live';
     srcBadge.dataset.kind = kind;
     if (kind === 'sim') {
-      const name = src?.name ?? state?.scenario ?? 'tour';
+      const name = (serverSim ? state.scenario : src?.name ?? state?.scenario) ?? 'tour';
       const info = SCENARIO_INFO[name];
       const label = info?.label ?? name;
-      text(srcLong, `Simulation: ${label}`);
-      text(srcShort, `Sim: ${label}`);
-      srcBadge.dataset.status = 'sim';
-      attr(srcBadge, 'title', `Simulated data, not your real usage. ${info?.blurb ?? ''}`.trim());
+      const link = serverSim && liveStatus !== 'ok' ? liveStatus : null;   // the server's link still matters
+      text(srcLong, `Simulation: ${label}${serverSim ? ' (server)' : ''}${link ? ` · ${LIVE_TEXT[link] ?? link}` : ''}`);
+      text(srcShort, `Sim: ${label}${link ? ` ${LIVE_SHORT[link] ?? ''}` : ''}`);
+      srcBadge.dataset.status = link ?? 'sim';
+      attr(srcBadge, 'title', serverSim
+        ? `The server was started with --sim: it plays a simulation, not your real usage. ${info?.blurb ?? ''}`.trim()
+        : `Simulated data, not your real usage. ${info?.blurb ?? ''}`.trim());
+      if (serverSim) text(srcBlurb, `The server is playing the "${label}" simulation (started with --sim), not reading your real usage.`);
     } else {
       const ls = liveStatus ?? 'connecting';
       text(srcLong, `Live · ${LIVE_TEXT[ls] ?? ls}`);
@@ -516,7 +524,8 @@ export function createUI({ root, actions }) {
     const stale = !!s && s.telemetry.known && s.telemetry.stale;
     show(staleTag, stale);
     meters.dataset.stale = stale ? 'true' : 'false';
-    if (stale) text(staleTag, s.telemetry.at != null ? `Stale: last reading ${T.formatDuration(s.now - s.telemetry.at)} ago` : 'Stale readings');
+    // Real age (wall clock): without a server link the state is a frozen picture, its `now` stands still.
+    if (stale) text(staleTag, s.telemetry.at != null ? `Stale: last reading ${T.formatDuration(Date.now() - s.telemetry.at)} ago` : 'Stale readings');
   }
 
   function waitingText() {
@@ -577,6 +586,7 @@ export function createUI({ root, actions }) {
     if (a.scope === 'session') return { type: 'switchboard' };
     if (a.scope === 'weekly') return { type: 'reactor' };
     if (a.scope === 'generator') return { type: 'generator' };
+    if (a.scope === 'agent' && a.agentId) return { type: 'resident', id: a.agentId };
     return null;
   }
 
@@ -706,7 +716,9 @@ export function createUI({ root, actions }) {
       noteTone = 'bad';
     }
     const [st, stTone] = RES_STATUS[r.status] ?? [r.status, undefined];
+    if (r.question && !gone) { note = `${r.name} is asking you something and waits for your answer.`; noteTone = 'warn'; }
     const rows = [
+      ...(r.question && !gone ? [{ k: 'question', label: 'Asks', kind: 'question', question: r.question, live: s.source === 'live' && src?.kind !== 'sim' }] : []),
       row('role', 'Role', `${cap(r.role)} · ${r.kind === 'main' ? 'main agent' : 'subagent'}${r.agentType ? ` (${r.agentType})` : ''}`),
       row('task', 'Doing', r.task || '--'),
       row('act', 'Activity', `${ACTIVITY[r.activity] ?? r.activity}${r.tool ? ` · last tool: ${r.tool}` : ''}`),
@@ -860,14 +872,95 @@ export function createUI({ root, actions }) {
       const ul = h('ul', { class: 'i-list' }), empty = h('span', { class: 'dim' });
       dd.append(empty, ul);
       Object.assign(el.__p, { ul, empty });
+    } else if (r.kind === 'question') {
+      el.classList.add('i-ask');
     }
     return el;
+  }
+
+  /**
+   * An open question: each item with its header, its text and the options to choose from.
+   * A question the shelter's hook handed over (answerable, live) becomes a form: pick, then
+   * send; or hand it back to the terminal. Returns {nodes, tick(now)} (tick: the countdown).
+   */
+  function questionNodes(q, canAnswer) {
+    const out = [];
+    const read = [];          // per item: () => {labels, text}
+    let seq = 0;
+    for (const it of q.items) {
+      const head = h('p', { class: 'q-head' });
+      if (it.header) head.append(h('span', { class: 'chip q-chip' }, it.header));
+      head.append(h('span', { class: 'q-text' }, it.question));
+      if (!canAnswer) {
+        const opts = h('ol', { class: 'q-opts' }, ...it.options.map((o) => h('li', {},
+          h('span', { class: 'q-label' }, o.label), ...(o.description ? [h('span', { class: 'sub' }, o.description)] : []))));
+        out.push(h('div', { class: 'q-item' }, head, opts, h('p', { class: 'fine' }, it.multiSelect ? 'Pick one or more.' : 'Pick one.')));
+        continue;
+      }
+      const name = `q-${q.id}-${seq++}`;
+      const type = it.multiSelect ? 'checkbox' : 'radio';
+      const inputs = it.options.map((o) => h('input', { type, name, value: o.label }));
+      const other = h('input', { type: 'text', class: 'q-other', maxlength: 500, placeholder: it.multiSelect ? 'Also, in your own words…' : 'Or in your own words…', 'aria-label': `${it.header ?? it.question}: your own answer` });
+      // A typed answer replaces the pick of a single-choice question, and the other way round.
+      if (!it.multiSelect) {
+        other.addEventListener('input', () => { if (other.value.trim()) for (const i of inputs) i.checked = false; });
+        for (const i of inputs) i.addEventListener('change', () => { if (i.checked) other.value = ''; });
+      }
+      const opts = h('ol', { class: 'q-opts q-pick' }, ...it.options.map((o, k) => h('li', {},
+        h('label', {}, inputs[k], h('span', { class: 'q-label' }, o.label), ...(o.description ? [h('span', { class: 'sub' }, o.description)] : [])))));
+      out.push(h('fieldset', { class: 'q-item' }, h('legend', { class: 'sr-only' }, it.question), head, opts, other));
+      read.push(() => ({ labels: inputs.filter((i) => i.checked).map((i) => i.value), text: other.value }));
+    }
+    if (!canAnswer) {
+      out.push(h('p', { class: 'fine q-where' }, 'Answer it in the terminal where this session runs.'));
+      return { nodes: out, tick() {} };
+    }
+    const status = h('p', { class: 'fine q-status', role: 'status' });
+    const send = h('button', { type: 'button', class: 'btn q-send' }, 'Send answer');
+    const back = h('button', { type: 'button', class: 'btn q-back' }, 'Answer in terminal');
+    let busy = false;
+    const go = async (body, sending) => {
+      if (busy) return;
+      busy = true; send.disabled = back.disabled = true;
+      text(status, sending);
+      const res = await actions.answerQuestion(body);
+      busy = false;
+      if (res.ok) { text(status, body.release ? 'Handed back: answer it in the terminal.' : 'Sent. The agent carries on.'); return; }
+      send.disabled = back.disabled = false;
+      text(status, res.error ?? 'Could not send the answer.');
+    };
+    send.addEventListener('click', () => go({ id: q.id, answers: read.map((r) => r()) }, 'Sending…'));
+    back.addEventListener('click', () => go({ id: q.id, release: true }, 'Handing it back…'));
+    out.push(h('div', { class: 'q-actions' }, send, back), status);
+    const left = h('p', { class: 'fine q-where' });
+    out.push(left);
+    return {
+      nodes: out,
+      tick(now) {
+        if (q.expiresAt == null || busy) return;
+        const s = Math.max(0, Math.ceil((q.expiresAt - now) / 1000));
+        text(left, s > 0 ? `The agent waits for you here ${s} s more, then asks in its terminal.` : 'Time is up: it asks in its terminal now.');
+      },
+    };
   }
 
   function patchRow(el, r) {
     const p = el.__p;
     text(p.dt, r.label);
     el.dataset.tone = r.tone ?? '';
+    if (r.kind === 'question') {
+      // A question never changes under its id: rebuild only when a new one is asked, so
+      // picks, typing and focus survive the four updates a second.
+      const canAnswer = r.question.answerable === true && r.live;
+      const key = `${r.question.id}:${canAnswer}`;
+      if (el.__qid !== key) {
+        el.__qid = key;
+        el.__q = questionNodes(r.question, canAnswer);
+        p.dd.replaceChildren(...el.__q.nodes);
+      }
+      el.__q.tick(Date.now());
+      return;
+    }
     if (r.kind === 'link') { text(p.btn, r.value); el.__pick = r.pick; return; }
     if (r.kind === 'list') {
       show(p.empty, r.items.length === 0);
@@ -963,7 +1056,9 @@ export function createUI({ root, actions }) {
       if (!tagW) tagW = tag.offsetWidth;
       const left = c.offsetLeft, topY = c.offsetTop;
       const cx = left + (box.x + box.w / 2) * s;
-      const above = box.y * s > 22;
+      // Above the head, unless a question's speech bubble is there: then under the feet.
+      const asks = selection.type === 'resident' && !!state?.residents.some((r) => r.id === selection.id && r.question);
+      const above = !asks && box.y * s > 22;
       const y = topY + (above ? box.y * s - 5 : (box.y + box.h) * s + 5);
       const half = tagW / 2;
       const x = clamp(cx, left + half, Math.max(left + half, left + c.offsetWidth - half));

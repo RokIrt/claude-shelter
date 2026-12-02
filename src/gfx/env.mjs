@@ -285,25 +285,53 @@ export function drawRock(fb, x, y, w, h, seed = 0) {
 const GROUND_H = 8;   // grass + topsoil thickness at the bottom of the surface strip
 const surfaceCache = new Map();
 
-function buildSurface(w, h, sx, sw, glow) {
+// Sky gradients by daylight level (0 night, 1 twilight, 2 sun on the horizon, 3 low sun, 4 day):
+// [position 0..1 down the sky, colour] stops, blended with an ordered dither.
+const SKIES = [
+  [[0, C.NIGHT_D], [0.42, C.NIGHT], [0.92, C.DUSK], [1.5, C.VIOLET_D]],
+  [[0, C.NIGHT_D], [0.3, C.NIGHT], [0.62, C.DUSK], [0.9, C.COPPER_D], [1.4, C.COPPER]],
+  [[0, C.NIGHT], [0.28, C.BLUE], [0.56, C.VIOLET_L], [0.76, C.PINK], [0.92, C.ORANGE], [1.3, C.AMBER_L]],
+  [[0, C.BLUE], [0.4, C.BLUE_L], [0.82, C.SKY], [1.15, C.CREAM]],
+  [[0, C.BLUE_L], [0.5, C.SKY], [1.2, C.CYAN_L]],
+];
+const SKY_EMERGENCY = [[0, C.NIGHT_D], [0.3, C.NIGHT], [0.52, C.DUSK], [0.72, C.RED_D], [1.0, C.RED], [1.6, C.RED_L]];
+const SKY_EMERGENCY_FLASH = [[0, C.NIGHT_D], [0.3, C.NIGHT], [0.52, C.DUSK], [0.72, C.RED_D], [0.9, C.RED], [1.6, C.RED_L]];
+
+/** Colour of a sky gradient at pixel (x, y), k = 0..1 down the sky. */
+function skyAt(stops, k, x, y) {
+  let si = 0;
+  while (si + 2 < stops.length && k >= stops[si + 1][0]) si++;
+  const a = stops[si], b = stops[si + 1];
+  const f = (k - a[0]) / (b[0] - a[0]);
+  return (f - 0.5) * 1.6 + 0.5 > bayer(x, y) ? b[1] : a[1];
+}
+
+/** A small baked cloud, lit from above. */
+function cloud(g, x, y, n, top, under) {
+  g.hline(x + 2, y, n - 5, top);
+  g.hline(x, y + 1, n, top);
+  g.hline(x + 1, y + 2, n - 3, under);
+  g.px(x + 4, y - 1, top); g.px(x + 5, y - 1, top);
+}
+
+function buildSurface(w, h, sx, sw, glow, light) {
   const g = new Framebuffer(w, h);
   const gy = h - GROUND_H;          // first ground row; walkers' feet line
   const emergency = glow > 0;
-  // Sky: night gradient with an ordered-dither blend toward the horizon.
-  const stops = emergency
-    ? [[0, C.NIGHT_D], [0.3, C.NIGHT], [0.52, C.DUSK], [0.72, C.RED_D], [glow > 1 ? 0.9 : 1.0, C.RED], [1.6, C.RED_L]]
-    : [[0, C.NIGHT_D], [0.42, C.NIGHT], [0.92, C.DUSK], [1.5, C.VIOLET_D]];
+  // An emergency darkens the sky whatever the hour.
+  const lv = emergency ? 0 : Math.max(0, Math.min(4, light));
+  // Sky: two neighbouring gradients cross-faded with a second ordered dither, so dawn and
+  // dusk come in quarter steps instead of four hard cuts.
+  const lo = Math.floor(lv), mix = lv - lo;
+  const skyA = emergency ? (glow > 1 ? SKY_EMERGENCY_FLASH : SKY_EMERGENCY) : SKIES[lo];
+  const skyB = emergency ? skyA : SKIES[Math.min(4, lo + 1)];
   for (let y = 0; y < gy; y++) {
     const k = y / Math.max(1, gy - 1);
-    let si = 0;
-    while (si + 2 < stops.length && k >= stops[si + 1][0]) si++;
-    const a = stops[si], b = stops[si + 1];
-    const f = (k - a[0]) / (b[0] - a[0]);
-    for (let x = 0; x < w; x++) g.buf[y * w + x] = (f - 0.5) * 1.6 + 0.5 > bayer(x, y) ? b[1] : a[1];
+    for (let x = 0; x < w; x++) g.buf[y * w + x] = skyAt(mix > bayer(x + 2, y + 1) ? skyB : skyA, k, x, y);
   }
-  // Stars (the twinkling ones are redrawn per frame).
+  // Stars (the twinkling ones are redrawn per frame); they thin out and go at dawn.
   g.stars = [];
-  const nStars = Math.round(w * gy / 110);
+  const nStars = lv >= 1.75 ? 0 : Math.round((w * gy / 110) * (lv <= 0.5 ? 1 : 1 - (lv - 0.5) / 1.25));
   for (let i = 0; i < nStars; i++) {
     const x = Math.floor(hash(i, 401, w) * w), y = Math.floor(hash(i, 402, w) * gy * 0.62);
     const r = hash(i, 403);
@@ -311,18 +339,46 @@ function buildSurface(w, h, sx, sw, glow) {
     g.px(x, y, c);
     if (r > 0.7) g.stars.push([x, y, c, i]);
   }
-  // Moon, on the side away from the entrance.
+  // Moon, on the side away from the entrance; it pales and is gone by sunrise.
   const shaftCx = sx + (sw >> 1);
   const mx = shaftCx < w / 2 ? Math.round(w * 0.8) : Math.round(w * 0.2), my = Math.min(7, gy - 8);
-  for (let dy = -7; dy <= 7; dy++) for (let dx = -7; dx <= 7; dx++) {
-    const d = dx * dx + dy * dy;
-    if (d <= 50 && d > 20 && (1 - (d - 20) / 30) * 0.6 > bayer(mx + dx, my + dy)) g.px(mx + dx, my + dy, C.NIGHT);
+  if (lv < 1) {
+    for (let dy = -7; dy <= 7; dy++) for (let dx = -7; dx <= 7; dx++) {
+      const d = dx * dx + dy * dy;
+      if (d <= 50 && d > 20 && (1 - (d - 20) / 30) * 0.6 > bayer(mx + dx, my + dy)) g.px(mx + dx, my + dy, C.NIGHT);
+    }
   }
-  g.disc(mx, my, 4, C.MOON);
-  g.px(mx - 2, my - 1, C.STEEL_LL); g.px(mx + 1, my + 2, C.STEEL_LL); g.px(mx + 2, my - 2, C.STEEL_LL);
-  g.px(mx - 1, my + 2, C.STEEL_LL); g.px(mx + 1, my - 1, C.CREAM);
+  if (lv < 2) {
+    g.disc(mx, my, 4, lv < 1.25 ? C.MOON : C.STEEL_LL);
+    if (lv < 1.25) {
+      g.px(mx - 2, my - 1, C.STEEL_LL); g.px(mx + 1, my + 2, C.STEEL_LL); g.px(mx + 2, my - 2, C.STEEL_LL);
+      g.px(mx - 1, my + 2, C.STEEL_LL); g.px(mx + 1, my - 1, C.CREAM);
+    }
+  }
+  // Clouds by day, catching the colour of a low sun.
+  if (lv >= 2.5) {
+    const top = lv >= 3.5 ? C.WHITE : C.CREAM, under = lv >= 3.5 ? C.STEEL_LL : C.PINK;
+    const nClouds = Math.max(2, Math.round(w / 110));
+    for (let i = 0; i < nClouds; i++) {
+      const n = 9 + Math.floor(hash(i, 441, w) * 6);
+      cloud(g, Math.floor(((i + hash(i, 442, w) * 0.7) / nClouds) * (w - n)), 2 + Math.floor(hash(i, 443, w) * 5), n, top, under);
+    }
+  }
+  // Sun, across the sky from the moon: it rises out of the hills (drawn after it) and climbs.
+  if (lv >= 1.5) {
+    const ux = mx < w / 2 ? Math.round(w * 0.78) : Math.round(w * 0.5);
+    const uy = Math.round(gy - 1 - ((lv - 1.5) / 2.5) * (gy - 7));
+    const low = lv < 3;
+    if (low) for (let dy = -7; dy <= 7; dy++) for (let dx = -8; dx <= 8; dx++) {
+      const d = dx * dx + dy * dy;
+      if (d <= 60 && d > 16 && (1 - (d - 16) / 44) * 0.7 > bayer(ux + dx, uy + dy) && uy + dy < gy) g.px(ux + dx, uy + dy, C.AMBER_L);
+    }
+    g.disc(ux, uy, 4, low ? C.ORANGE : C.YELLOW);
+    g.disc(ux, uy, 2, low ? C.YELLOW : C.CREAM);
+  }
   // Distant hills, then nearer dunes.
-  const far = emergency ? C.INK : C.NIGHT_D, near = C.GREEN_DD;
+  const far = emergency ? C.INK : [C.NIGHT_D, C.NIGHT_D, C.VIOLET_D, C.GLASS, C.GLASS][Math.round(lv)];
+  const near = lv >= 3 ? C.GREEN_D : C.GREEN_DD;
   for (let x = 0; x < w; x++) {
     const hf = Math.round(4 + 2.6 * Math.sin(x * 0.043 + 1) + 1.6 * Math.sin(x * 0.107 + 2.2) + 0.8 * Math.sin(x * 0.31));
     if (hf > 0) g.vline(x, gy - hf, hf, far);
@@ -335,9 +391,10 @@ function buildSurface(w, h, sx, sw, glow) {
     const tx = Math.floor(hash(i, 411, w) * (w - 8)) + 4;
     if (Math.abs(tx - shaftCx) < sw + 14) continue;
     const th = 4 + Math.floor(hash(i, 412) * 3);
-    g.vline(tx, gy - th - 1, th, C.INK);
-    g.px(tx - 1, gy - th, C.INK); g.px(tx + 1, gy - th - 1, C.INK);
-    if (hash(i, 413) < 0.6) { g.px(tx - 2, gy - th - 1, C.INK); g.px(tx + 2, gy - th - 2, C.INK); }
+    const tc = lv >= 3 ? C.WALL_D : C.INK;
+    g.vline(tx, gy - th - 1, th, tc);
+    g.px(tx - 1, gy - th, tc); g.px(tx + 1, gy - th - 1, tc);
+    if (hash(i, 413) < 0.6) { g.px(tx - 2, gy - th - 1, tc); g.px(tx + 2, gy - th - 2, tc); }
   }
   // Ground: grass line, topsoil fading into rock.
   for (let x = 0; x < w; x++) {
@@ -392,8 +449,8 @@ function buildSurface(w, h, sx, sw, glow) {
   for (const wx of [bx + 3, bx + bw - 7]) {
     if (wx + 4 <= dx - 2 || wx >= dx + dw + 2) { g.rect(wx, by + 4, 4, 3, C.INK); g.rect(wx + 1, by + 5, 2, 1, C.AMBER_L); }
   }
-  // light spilling onto the grass
-  for (let x = dx - 5; x < dx + dw + 5; x++) {
+  // light spilling onto the grass (lost in daylight)
+  for (let x = dx - 5; lv < 3 && x < dx + dw + 5; x++) {
     const d = Math.abs(x - shaftCx);
     if (d < 6) g.px(x, gy, C.AMBER); else if ((x & 1) === 0) g.px(x, gy, C.AMBER_D);
     if (d < 8 && ((x + 1) & 1) === 0) g.px(x, gy + 1, C.AMBER_D);
@@ -409,11 +466,12 @@ function buildSurface(w, h, sx, sw, glow) {
 }
 
 /**
- * Surface strip (SURFACE_H tall): night sky, horizon, ground, and a small entrance
- * building standing over the elevator shaft where residents arrive.
+ * Surface strip (SURFACE_H tall): sky (night to day by opts.daylight), horizon, ground, and a
+ * small entrance building standing over the elevator shaft where residents arrive.
  * The ground line (where walkers' feet go) is at y + h - 8; below it is grass and topsoil.
- * @param {{shaftX:number, shaftW:number, emergency?:boolean, t?:number}} opts
+ * @param {{shaftX:number, shaftW:number, emergency?:boolean, t?:number, daylight?:number}} opts
  *   shaftX/shaftW: where the shaft top is (absolute x). emergency: red sky glow, siren mast flashing.
+ *   daylight: 0 night (the default) .. 4 full day, in quarter steps (world/daylight.mjs).
  */
 export function drawSurface(fb, x, y, w, h, t, opts) {
   x |= 0; y |= 0; w |= 0; h |= 0;
@@ -422,7 +480,8 @@ export function drawSurface(fb, x, y, w, h, t, opts) {
   const sw = ((opts && opts.shaftW) ?? 32) | 0, sx = (((opts && opts.shaftX) ?? x + ((w - sw) >> 1)) | 0) - x;
   const emergency = !!(opts && opts.emergency);
   const glow = emergency ? 1 + (Math.floor(t * 1.5) & 1) : 0;
-  const g = cached(surfaceCache, `${w}|${h}|${sx}|${sw}|${glow}`, 12, () => buildSurface(w, h, sx, sw, glow));
+  const light = emergency ? 0 : Math.round(Math.max(0, Math.min(4, (opts && opts.daylight) ?? 0)) * 4) / 4;
+  const g = cached(surfaceCache, `${w}|${h}|${sx}|${sw}|${glow}|${light}`, 24, () => buildSurface(w, h, sx, sw, glow, light));
   paste(fb, g, x, y);
   const cx0 = fb.cx0, cy0 = fb.cy0, cx1 = fb.cx1, cy1 = fb.cy1;   // keep the flash inside the strip
   fb.cx0 = Math.max(cx0, x); fb.cy0 = Math.max(cy0, y); fb.cx1 = Math.min(cx1, x + w); fb.cy1 = Math.min(cy1, y + h);

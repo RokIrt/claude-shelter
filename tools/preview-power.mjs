@@ -8,8 +8,9 @@ import * as G from '../src/gfx/geom.mjs';
 import { drawReactor, drawSwitchboard, drawGenerator, REACTOR_ANCHORS } from '../src/gfx/power.mjs';
 import * as FX from '../src/gfx/fx.mjs';
 import { savePng } from './png.mjs';
+import { outPath } from './main.mjs';
 
-const out = (name) => new URL(`../out/power-${name}.png`, import.meta.url).pathname;
+const out = (name) => outPath(`../out/power-${name}.png`, import.meta.url);
 const want = process.argv.slice(2);
 const on = (k) => want.length === 0 || want.includes(k);
 const DT = 1 / 15;

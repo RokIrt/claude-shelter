@@ -6,8 +6,10 @@ import assert from 'node:assert/strict';
 import { Framebuffer } from '../src/gfx/fb.mjs';
 import * as G from '../src/gfx/geom.mjs';
 import { createWorld } from '../src/world/world.mjs';
+import { C } from '../src/gfx/palette.mjs';
 import { computeLayout, machineRoom } from '../src/world/layout.mjs';
 import { lifeDebug } from '../src/world/life.mjs';
+import { busDoorX, groundY, LEAVERS_PER_BUS, MAX_HOUSE_WAIT } from '../src/world/life-bus.mjs';
 import { scenarioSnapshot, SCENARIOS } from '../src/shared/scenarios.mjs';
 import { derive, diffStates } from '../src/shared/derive.mjs';
 import { modelDef, modelKeyOf } from '../src/shared/models.mjs';
@@ -105,7 +107,7 @@ for (const layout of LAYOUTS) {
 }
 
 for (const [layout, fps] of [['full', 30], ['compact', 30], ['full', 10], ['compact', 60]]) {
-  test(`arrivals come down in the car and reach their post in time (busy, ${layout}, ${fps} fps)`, () => {
+  test(`arrivals get off the bus, come down in the car and reach their post in time (busy, ${layout}, ${fps} fps)`, () => {
     const L0 = computeLayout(layout, []);
     const watch = new Map();   // id -> {at, first, done}
     drive({
@@ -126,9 +128,10 @@ for (const [layout, fps] of [['full', 30], ['compact', 30], ['full', 10], ['comp
     for (const [id, w] of watch) {
       if (w.at > 110 - ARRIVAL_BOUND) continue;
       assert.ok(w.first, `${id} never appeared`);
+      // first seen on the surface, on the way from the bus door to the hatch house
       const cx = w.first.x + w.first.w / 2;
-      assert.ok(cx >= shaft.x - 1 && cx <= shaft.x + shaft.w + 1, `${id} first seen at x=${cx}, not in the shaft`);
-      assert.ok(w.first.y + w.first.h <= L0.surfaceStopY + 1, `${id} first seen below the surface stop (box ${JSON.stringify(w.first)})`);
+      assert.ok(cx >= shaft.cx - 1 && cx <= busDoorX(L0) + 1, `${id} first seen at x=${cx}, not between the hatch house and the bus door`);
+      assert.equal(w.first.y + w.first.h, groundY(L0), `${id} first seen off the ground line (box ${JSON.stringify(w.first)})`);
       assert.ok(w.done !== null && w.done - w.at <= ARRIVAL_BOUND, `${id} took ${w.done === null ? 'forever' : (w.done - w.at).toFixed(1) + ' s'} to reach its post`);
     }
   });
@@ -260,11 +263,12 @@ function customSnap(agentsAt, extraModels = []) {
 
 for (const layout of LAYOUTS) {
   test(`more than six on one machine: everyone stays visible in the room (${layout})`, () => {
-    const crowd = (t) => Array.from({ length: t < 10 ? 10 : 13 }, (_, i) => ({ id: `crowd-${i}`, model: 'claude-sonnet-5-5' }));
+    // the first ten come in on the first bus, three more join later
+    const crowd = (t) => Array.from({ length: t < 25 ? 10 : 13 }, (_, i) => ({ id: `crowd-${i}`, model: 'claude-sonnet-5-5' }));
     drive({
-      layout, t1: 40, snap: customSnap(crowd),
+      layout, t1: 55, snap: customSnap(crowd),
       onFrame(world, t, state, events, L) {
-        if (Math.abs(t - 5) < 1e-6 || Math.abs(t - 35) < 1e-6) {
+        if (Math.abs(t - 22) < 1e-6 || Math.abs(t - 50) < 1e-6) {
           assertPlaced(world, state, L, `crowd t=${t.toFixed(0)}`);
           const xs = state.residents.filter((r) => r.id.startsWith('crowd')).map((r) => world.locate({ type: 'resident', id: r.id }).x);
           assert.equal(new Set(xs).size, xs.length, `two crowd members share a spot: ${xs}`);
@@ -345,6 +349,134 @@ test('an agent that is already done when first seen never appears; a recurring i
   });
   assert.ok(!seenDone, 'a finished agent popped up');
   assert.ok(seenAgain, 'the recurring id never arrived');
+});
+
+// ───────────────────────────── questions ─────────────────────────────
+
+for (const layout of LAYOUTS) {
+  test(`an agent with an open question gets a speech bubble that can be clicked (${layout})`, () => {
+    const QUESTION = { id: 'toolu_q', at: EPOCH, items: [{ header: 'Deploy', question: 'Deploy the docs site now?', multiSelect: false, options: [{ label: 'Yes', description: null }, { label: 'Later', description: null }] }] };
+    const snap = (t) => {
+      const s = scenarioSnapshot('calm', 40, EPOCH + t * 1000);
+      const docs = s.agents.find((a) => a.id === 'sim-main-2');   // waits at the console in a calm shift
+      if (t < 30) docs.question = QUESTION;
+      return s;
+    };
+    let seen = null, after = null;
+    drive({
+      layout, t1: 36, snap,
+      onFrame(world, t, state, events, L) {
+        const speech = lifeDebug.last.debug().speech;
+        if (Math.abs(t - 25) < 1e-6) {
+          seen = speech;
+          const fb = render(world);
+          const b = speech.find((q) => q.id === 'sim-main-2');
+          assert.ok(b, `${layout}: no speech bubble over the agent that asks`);
+          assert.equal(speech.length, 1, 'only the agent that asks has one');
+          const box = world.locate({ type: 'resident', id: 'sim-main-2' });
+          assert.ok(b.y + b.h <= box.y + 1 && b.x <= box.x + box.w && b.x + b.w >= box.x, `${layout}: the bubble sits above its agent (${JSON.stringify(b)} vs ${JSON.stringify(box)})`);
+          assert.ok(b.w > G.BUBBLE_W, 'wide enough for words');
+          let white = 0;
+          for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) if ((fb.get(x, y) & 63) === C.WHITE) white++;
+          assert.ok(white > b.w * 2, `${layout}: the bubble is drawn (${white} white pixels)`);
+          assert.deepEqual(world.pick(b.x + (b.w >> 1), b.y + 2), { type: 'resident', id: 'sim-main-2' }, 'clicking the bubble picks its agent');
+        }
+        if (Math.abs(t - 35) < 1e-6) after = speech;
+      },
+    });
+    assert.ok(seen, 'checked');
+    assert.deepEqual(after, [], 'answered: the bubble is gone');
+  });
+}
+
+// ───────────────────────────── the staff bus ─────────────────────────────
+
+const busOf = () => lifeDebug.last.debug().bus;
+const busAgents = (present) => (t) => present(t).map((k) => ({ id: `bus-${k}`, model: 'claude-haiku-5-5' }));
+
+for (const layout of LAYOUTS) {
+  test(`the first population arrives by bus instead of being put in place (${layout})`, () => {
+    let sawBus = false, early = 0, first = null, checked = 0;
+    drive({
+      scenario: 'calm', layout, t1: 21,
+      onFrame(world, t, state, events, L) {
+        first ??= new Set(state.residents.filter((r) => r.place !== 'exit').map((r) => r.id));
+        if (busOf().phase !== 'away') sawBus = true;
+        if (t < 1) for (const r of state.residents) if (world.locate({ type: 'resident', id: r.id })) early++;
+        if (Math.abs(t - 20) > 1e-6) return;
+        for (const r of state.residents) {
+          if (!first.has(r.id) || r.place === 'exit') continue;
+          assert.ok(inside(world.locate({ type: 'resident', id: r.id }), roomFor(L, r)), `${layout}: ${r.id} is not at its post 20 s after the first bus`);
+          checked++;
+        }
+      },
+    });
+    assert.ok(sawBus, 'no bus came');
+    assert.equal(early, 0, 'someone was in the shelter before the bus got there');
+    assert.ok(first.size >= 3 && checked >= 3, `expected a first population (${first.size}, checked ${checked})`);
+  });
+
+  test(`leavers wait in the hatch house until ${LEAVERS_PER_BUS} have gathered, then a bus takes them (${layout})`, () => {
+    // five subagents; two finish at t=20, a third at t=45
+    const present = (t) => ['a', 'b', 'c', 'd', 'e'].filter((k, i) => t < 20 || (i >= 2 && (t < 45 || i >= 3)));
+    let waitingTwo = 0, calledEarly = false, taken = 0, emptied = null;
+    drive({
+      layout, t1: 75, snap: customSnap(busAgents(present)),
+      onFrame(world, t) {
+        const b = busOf();
+        if (t > 35 && t < 45) {
+          if (b.house.length === 2 && b.house.includes('bus-a') && b.house.includes('bus-b')) waitingTwo++;
+          if (b.phase !== 'away') calledEarly = true;
+        }
+        if (t > 45) {
+          taken = Math.max(taken, b.aboard);
+          if (emptied === null && b.house.length === 0 && b.walkers === 0 && b.aboard === 3) emptied = t;
+        }
+      },
+    });
+    assert.ok(waitingTwo > 100, `two leavers should be waiting in the hatch house (${waitingTwo} frames)`);
+    assert.ok(!calledEarly, 'a bus came for two leavers');
+    assert.equal(taken, 3, 'the bus should leave with all three');
+    assert.ok(emptied !== null && emptied < 70, `the hatch house was not emptied in time (${emptied})`);
+    assert.equal(busOf().phase, 'away', 'the bus should have driven off');
+  });
+}
+
+test('a single leaver is not left in the hatch house for ever', () => {
+  const present = (t) => (t < 20 ? ['a', 'b'] : ['b']);
+  let inHouseAt = null, busAt = null;
+  drive({
+    layout: 'full', t1: 60 + MAX_HOUSE_WAIT, snap: customSnap(busAgents(present)),
+    onFrame(world, t) {
+      const b = busOf();
+      if (inHouseAt === null && b.house.includes('bus-a')) inHouseAt = t;
+      if (inHouseAt !== null && busAt === null && b.phase !== 'away') busAt = t;
+    },
+  });
+  assert.ok(inHouseAt !== null && inHouseAt < 50, `the leaver never reached the hatch house (${inHouseAt})`);
+  assert.ok(busAt !== null, 'no bus ever came');
+  assert.ok(Math.abs(busAt - inHouseAt - MAX_HOUSE_WAIT) < 1, `bus after ${(busAt - inHouseAt).toFixed(1)} s, expected ${MAX_HOUSE_WAIT}`);
+  assert.deepEqual(busOf().house, []);
+});
+
+test('someone who goes back to work while waiting for the bus walks back in without one', () => {
+  const present = (t) => (t < 20 || t >= 40 ? ['a', 'b'] : ['b']);
+  let waited = false, busAfter = false, back = null;
+  drive({
+    layout: 'full', t1: 60, snap: customSnap(busAgents(present)),
+    onFrame(world, t, state, events, L) {
+      const b = busOf();
+      if (t > 30 && t < 40 && b.house.includes('bus-a')) waited = true;
+      if (t >= 40) {
+        if (b.phase !== 'away') busAfter = true;
+        const r = state.residents.find((q) => q.id === 'bus-a');
+        if (back === null && r && inside(world.locate({ type: 'resident', id: 'bus-a' }), roomFor(L, r))) back = t;
+      }
+    },
+  });
+  assert.ok(waited, 'bus-a should have been waiting in the hatch house');
+  assert.ok(!busAfter, 'no bus is needed to come back in from the hatch house');
+  assert.ok(back !== null && back - 40 < ARRIVAL_BOUND, `bus-a back at its post at ${back}`);
 });
 
 test('belts carry items at belt speed and freeze without power (debug view)', () => {

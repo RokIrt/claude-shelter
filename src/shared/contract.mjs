@@ -74,6 +74,8 @@ export const EXHAUSTED_PCT = 100;
  * @property {number|null} finishedAt    epoch ms, when status is 'done'
  * @property {TokenCounts} tokens        cumulative for this agent
  * @property {TokenRate} rate
+ * @property {import('./question.mjs').Question|null} [question]   open AskUserQuestion: the agent
+ *   waits for the user to pick an answer (status 'waiting'); null or absent otherwise
  */
 
 /**
@@ -169,6 +171,7 @@ export const EXHAUSTED_PCT = 100;
  * @property {boolean} stale             no activity for STALE_AFTER_MS: it waits in the lounge
  * @property {string|null} tool
  * @property {string|null} task
+ * @property {import('./question.mjs').Question|null} question   open question to the user (icon 'ask')
  * @property {number} startedAt
  * @property {number} lastActiveAt
  * @property {TokenCounts} tokens
@@ -179,8 +182,9 @@ export const EXHAUSTED_PCT = 100;
  * @typedef {Object} Alert
  * @property {string} id                 stable while the condition lasts
  * @property {'info'|'warn'|'critical'} level
- * @property {'model'|'session'|'weekly'|'generator'|'telemetry'} scope
+ * @property {'model'|'session'|'weekly'|'generator'|'telemetry'|'agent'} scope
  * @property {string|null} modelKey
+ * @property {string} [agentId]         scope 'agent': the resident it is about (an open question)
  * @property {string} text               concrete: 'Central power will run out 18 hours before reset'
  */
 
@@ -215,6 +219,7 @@ export const EXHAUSTED_PCT = 100;
  *   {type:'agent_arrived', id:string} |
  *   {type:'agent_left', id:string} |
  *   {type:'agent_model_changed', id:string, from:string, to:string} |
+ *   {type:'agent_asked', id:string} |
  *   {type:'limit_warning', scope:'model'|'session'|'weekly', modelKey:string|null} |
  *   {type:'limit_reached', scope:'model'|'session'|'weekly', modelKey:string|null} |
  *   {type:'limit_reset', scope:'model'|'session'|'weekly', modelKey:string|null} |

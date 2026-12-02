@@ -12,6 +12,7 @@ import { C, LIGHT } from '../gfx/palette.mjs';
 import { hash } from '../gfx/fb.mjs';
 import * as G from '../gfx/geom.mjs';
 import { drawRock, drawSurface, drawRoom, drawShaft, drawBelt, drawPipe, drawCable } from '../gfx/env.mjs';
+import { daylight } from './daylight.mjs';
 import { drawMachine, MACHINE_ANCHORS } from '../gfx/machines.mjs';
 import { drawReactor, REACTOR_ANCHORS, drawSwitchboard, drawGenerator } from '../gfx/power.mjs';
 import { drawFire, drawSmoke, drawSparks, drawSteam, drawBeacon, drawPulse, drawGlow } from '../gfx/fx.mjs';
@@ -391,7 +392,7 @@ export function createScene() {
       const S = geo(L);
       refresh(s);
       drawRock(fb, 0, 0, L.w, L.h, 0);
-      drawSurface(fb, L.surface.x, L.surface.y, L.surface.w, L.surface.h, t, { shaftX: L.shaft.x, shaftW: L.shaft.w, emergency: s.power === 'emergency' || coolOrRepair(seqs.get('weekly'), t) });
+      drawSurface(fb, L.surface.x, L.surface.y, L.surface.w, L.surface.h, t, { shaftX: L.shaft.x, shaftW: L.shaft.w, emergency: s.power === 'emergency' || coolOrRepair(seqs.get('weekly'), t), daylight: daylight(s.now) });
       for (const row of L.rows) drawShaft(fb, L.shaft.x, row.y, L.shaft.w, G.ROOM_H, t);
 
       const wq = seqs.get('weekly'), sq = seqs.get('session');

@@ -7,6 +7,9 @@ import { SampleStore } from './samples.mjs';
 import { pathVariants } from './sessions.mjs';
 import { createCliProbe, ensureProbeDir } from './usage.mjs';
 
+/** A hook's question whose session is not in the shelter goes back to the terminal after this. */
+export const UNSEEN_QUESTION_MS = 5_000;
+
 /**
  * Machines for a snapshot: the built-ins, then configured extras, then any other model
  * an agent runs on or the plan meters, with the listed agents' throughput summed in.
@@ -44,11 +47,13 @@ export function buildModels(agents, rows, extraModels = []) {
  * @param {object[]} [opts.extraModels]
  * @param {(pid:number)=>boolean} [opts.isAlive]
  * @param {(msg:string)=>void} [opts.warn]
+ * @param {import('./questions.mjs').QuestionDesk|null} [opts.desk]  questions handed over by the
+ *   shelter's hook, shown on their session's main agent (answerable from the shelter)
  */
 export function createCollector(opts) {
   const {
     configDir, dataDir, now = Date.now, usageIntervalMs = 60_000, extraModels = [],
-    isAlive, warn = () => {},
+    isAlive, warn = () => {}, desk = null,
   } = opts;
 
   // The default probe is a short-lived Claude Code process: keep it out of the agent list.
@@ -78,6 +83,20 @@ export function createCollector(opts) {
   function tick() {
     const at = now();
     const agents = tracker.update(at);
+    // The hook's question comes first: the transcript does not have it yet while Claude Code
+    // waits, and only this one can be answered from the shelter.
+    if (desk) {
+      const shown = new Set();
+      for (const a of agents) {
+        const q = a.kind === 'main' ? desk.forSession(a.sessionId) : null;
+        if (q) { a.question = q; a.status = 'waiting'; a.activity = 'idle'; shown.add(q.id); }
+      }
+      // A session the shelter does not list (not started from a terminal, say) cannot show
+      // its question: after a moment, hand it back to its terminal rather than wait unseen.
+      for (const { question } of desk.pending()) {
+        if (!shown.has(question.id) && at - question.at > UNSEEN_QUESTION_MS) desk.release(question.id);
+      }
+    }
     const view = limits.view(at);
     latest = {
       v: SNAPSHOT_VERSION,

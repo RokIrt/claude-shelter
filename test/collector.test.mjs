@@ -8,6 +8,7 @@ import { test } from 'node:test';
 
 import { AgentTracker, clip } from '../src/collector/agents.mjs';
 import { buildModels, createCollector } from '../src/collector/collector.mjs';
+import { QuestionDesk } from '../src/collector/questions.mjs';
 import { claudeConfigDir, dataDirOf, loadConfig, normalizeConfig } from '../src/collector/config.mjs';
 import { LimitsTracker } from '../src/collector/limits.mjs';
 import { SampleStore, isReset } from '../src/collector/samples.mjs';
@@ -220,6 +221,75 @@ test('transcript: title, model hints, sidechains, junk lines', () => {
   assert.equal(sub.tokens.input, 7);
 });
 
+// ───────────────────────────── questions (AskUserQuestion) ─────────────────────────────
+
+const ASK_INPUT = {
+  questions: [{
+    question: 'Which database should the shelter use for history?', header: 'Database', multiSelect: false,
+    options: [{ label: 'SQLite', description: 'One file next to the app' }, { label: 'JSON', description: 'What it uses today' }],
+  }],
+};
+const ask = (id, input = ASK_INPUT, msgId = `msg_${++seq}`, at = T0) => assistant({ id: msgId, at, block: { type: 'tool_use', id, name: 'AskUserQuestion', input } });
+const answer = (id, at = T0 + MIN) => ({
+  type: 'user', timestamp: new Date(at).toISOString(), uuid: `uuid-${++seq}`,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'User has answered your questions: "Which database…"="SQLite".' }] },
+  toolUseResult: { questions: ASK_INPUT.questions, answers: { 'Which database should the shelter use for history?': 'SQLite' } },
+});
+
+test('transcript: an AskUserQuestion is the open question until its answer arrives', () => {
+  const s = new TranscriptStats({ main: true });
+  assert.equal(s.question, null);
+  s.consumeLine(JSON.stringify(ask('toolu_q1')));
+  assert.deepEqual(s.question, {
+    id: 'toolu_q1', at: T0,
+    items: [{
+      header: 'Database', question: 'Which database should the shelter use for history?', multiSelect: false,
+      options: [{ label: 'SQLite', description: 'One file next to the app' }, { label: 'JSON', description: 'What it uses today' }],
+    }],
+  });
+  assert.equal(s.activity, 'plan');
+  s.consumeLine(JSON.stringify(answer('toolu_other')));
+  assert.ok(s.question, 'the answer to another tool call does not close it');
+  s.consumeLine(JSON.stringify(answer('toolu_q1')));
+  assert.equal(s.question, null, 'answered');
+});
+
+test('transcript: the next assistant message also ends a question (answered elsewhere, or skipped)', () => {
+  const s = new TranscriptStats({ main: true });
+  s.consumeLine(JSON.stringify(ask('toolu_q2', ASK_INPUT, 'msg_ask')));
+  s.consumeLine(JSON.stringify(assistant({ id: 'msg_ask', block: { type: 'text', text: 'same message, another line' } })));
+  assert.ok(s.question, 'a later line of the asking message keeps it open');
+  s.consumeLine(JSON.stringify(assistant({ id: 'msg_next', block: { type: 'text', text: 'moving on' } })));
+  assert.equal(s.question, null);
+});
+
+test('transcript: a question whose input was saved unparsed is read from the raw JSON; junk is no question', () => {
+  const s = new TranscriptStats({ main: true });
+  s.consumeLine(JSON.stringify(ask('toolu_q3', { __unparsedToolInput: { raw: JSON.stringify(ASK_INPUT), len: 9 } })));
+  assert.equal(s.question?.items[0].header, 'Database');
+  for (const input of [{}, { questions: [] }, { questions: 'x' }, { __unparsedToolInput: { raw: '{"questions":[{"quest' } }, null]) {
+    const j = new TranscriptStats({ main: true });
+    j.consumeLine(JSON.stringify(ask('toolu_bad', input)));
+    assert.equal(j.question, null, JSON.stringify(input));
+  }
+});
+
+test('agents: a session with an open question waits in the control room and carries the question', (t) => {
+  const fx = fixture(t);
+  fx.session({ status: 'busy' });   // whatever the session file says
+  fx.append(fx.transcript(), ask('toolu_q4', ASK_INPUT, 'msg_q4', T0 - 5_000));
+  const tracker = fx.tracker();
+  let [main] = tracker.update(fx.now());
+  assert.equal(main.status, 'waiting');
+  assert.equal(main.question?.id, 'toolu_q4');
+  assert.equal(main.question.items[0].options.length, 2);
+  fx.t += MIN;
+  fx.append(fx.transcript(), answer('toolu_q4', fx.t - 1000));
+  [main] = tracker.update(fx.now());
+  assert.equal(main.question, null);
+  assert.equal(main.status, 'working');
+});
+
 test('transcript: rate is tokens per minute over the trailing 60 s', () => {
   const s = new TranscriptStats();
   s.consumeLine(JSON.stringify(assistant({ at: T0 - 5 * MIN, usage: usage(1000, 1000, 1000, 1000) })));
@@ -337,6 +407,7 @@ test('agents: a live session becomes a main agent', (t) => {
     startedAt: session.startedAt, lastActiveAt: T0, finishedAt: null,
     tokens: { input: 5, output: 600, cacheRead: 75000, cacheWrite: 17900 },
     rate: { input: 5, output: 600, cacheRead: 75000 },
+    question: null,
   });
   assert.equal(main.task.length, 80);
   assert.ok(main.task.startsWith('Design the water purification subsystem'));
@@ -400,6 +471,7 @@ test('agents: subagent running -> done -> dropped', (t) => {
       startedAt: T0 - 40_000, lastActiveAt: T0 - 20_000, finishedAt: null,
       tokens: { input: 4, output: 40, cacheRead: 400, cacheWrite: 4000 },
       rate: null,
+      question: null,
     });
 
   // A subagent that starts and finishes between two ticks did finish while we watched.
@@ -837,13 +909,16 @@ test('limits: every good probe records a sample, and the burn rate comes from th
     fx.t += MIN;
   }
   const store = new SampleStore({ dir: fx.dir }).load();
-  assert.equal(store.window('session').length, 31, 'one sample per probe, saved to disk');
+  // 31 probes, the percentage stepping every third: the ends of each step are kept, saved to disk
+  assert.equal(store.window('session').length, 21, 'first and last reading of every step');
   assert.deepEqual(store.window('session')[0], { at: T0, percent: 7, resetsAt: Date.UTC(2026, 10, 16, 2, 40, 0) });
+  assert.equal(store.window('weekly').length, 2, 'a row that did not move is two readings');
 
   const [session, weekly, fable] = limits.view().rows;
   assert.ok(Math.abs(session.ratePctPerHour - 20) < 2, `session rate ${session.ratePctPerHour} ≈ 20 %/h`);
-  assert.equal(weekly.ratePctPerHour, 0);
-  assert.equal(fable.ratePctPerHour, 0);
+  // half an hour says nothing about a week yet
+  assert.equal(weekly.ratePctPerHour, null);
+  assert.equal(fable.ratePctPerHour, null);
 });
 
 test('limits: history survives a restart', async (t) => {
@@ -914,7 +989,7 @@ test('reset detection: a reset starts a fresh window for the forecast', async (t
   let store = new SampleStore({ dir: fx.dir }).load();
   assert.deepEqual(store.window('session').map((s) => s.percent), [1], 'the new window starts empty');
   assert.equal(store.rows.get('session').samples.length, 32, 'older samples are kept, they just no longer feed the estimate');
-  assert.equal(store.window('weekly').length, 32, 'other rows are unaffected');
+  assert.equal(store.window('weekly').length, 2, 'other rows are unaffected');
   assert.equal(limits.view().rows[0].ratePctPerHour, null, 'no forecast from the old window');
 
   // Quiet use in the new window, across a restart: the rate reflects the new window only.
@@ -925,26 +1000,42 @@ test('reset detection: a reset starts a fresh window for the forecast', async (t
     await limits.poll();
   }
   store = new SampleStore({ dir: fx.dir }).load();
-  assert.equal(store.window('session').length, 21, 'the window boundary survived the restart');
+  assert.equal(store.window('session').length, 5, 'the window boundary survived the restart (1 % for 9 min, 2 % for 10, 3 %)');
   const rate = limits.view().rows[0].ratePctPerHour;
   assert.ok(rate > 0 && rate < 12, `rate ${rate} comes from the new window, not the 120 %/h before the reset`);
 });
 
-test('samples: history is pruned to eight days', (t) => {
+test('samples: a run of identical readings is stored as its first and last reading', (t) => {
   const store = new SampleStore({ dir: path.join(tempDir(t), 'data') });
-  for (let d = 0; d <= 10; d++) store.record('weekly', { at: T0 + d * DAY, percent: d, resetsAt: T0 + 30 * DAY });
-  const kept = store.rows.get('weekly').samples;
-  assert.equal(kept[0].at, T0 + 2 * DAY);
-  assert.equal(kept.length, 9);
+  const resetsAt = T0 + 5 * DAY;
+  const pcts = [10, 10, 10, 10, 11, 11, 12, 12, 12];
+  pcts.forEach((percent, i) => store.record('weekly', { at: T0 + i * MIN, percent, resetsAt }));
+  assert.deepEqual(store.rows.get('weekly').samples.map((s) => [(s.at - T0) / MIN, s.percent]),
+    [[0, 10], [3, 10], [4, 11], [5, 11], [6, 12], [8, 12]]);
+  // a new reset time is news even when the percentage is the same
+  store.record('weekly', { at: T0 + 9 * MIN, percent: 12, resetsAt: resetsAt + 7 * DAY });
+  assert.equal(store.rows.get('weekly').samples.length, 7);
+  // a day of nothing happening, read every minute, stays two readings long
+  for (let m = 10; m < 24 * 60; m++) store.record('session', { at: T0 + m * MIN, percent: 3, resetsAt });
+  assert.equal(store.rows.get('session').samples.length, 2);
+});
 
-  store.record('weekly', { at: T0 + 9 * DAY, percent: 99, resetsAt: null });
-  assert.equal(store.rows.get('weekly').samples.length, 9, 'a reading from the past is not inserted out of order');
+test('samples: history is pruned to two days, keeping the reading that opens them', (t) => {
+  const store = new SampleStore({ dir: path.join(tempDir(t), 'data') });
+  for (let h = 0; h <= 96; h += 12) store.record('weekly', { at: T0 + h * HOUR, percent: h, resetsAt: T0 + 30 * DAY });
+  // the forecast looks back at most a day; the reading just before the cut gives the level there
+  assert.deepEqual(store.rows.get('weekly').samples.map((s) => (s.at - T0) / HOUR), [48, 60, 72, 84, 96]);
+  store.record('weekly', { at: T0 + 100 * HOUR, percent: 100, resetsAt: T0 + 30 * DAY });
+  assert.deepEqual(store.rows.get('weekly').samples.map((s) => (s.at - T0) / HOUR), [48, 60, 72, 84, 96, 100], 'the 48 h reading still opens the two days');
+
+  store.record('weekly', { at: T0 + 90 * HOUR, percent: 99, resetsAt: null });
+  assert.equal(store.rows.get('weekly').samples.length, 6, 'a reading from the past is not inserted out of order');
 
   // A row the plan stopped reporting disappears once its last sample is too old.
   store.record('model:retired', { at: T0, percent: 1, resetsAt: null });
-  store.prune(T0 + 5 * DAY);
+  store.prune(T0 + DAY);
   assert.ok(store.rows.has('model:retired'));
-  store.prune(T0 + 9 * DAY);
+  store.prune(T0 + 3 * DAY);
   assert.ok(!store.rows.has('model:retired'));
   store.save();
   assert.deepEqual([...new SampleStore({ dir: store.dir }).load().rows.keys()], ['weekly']);
@@ -974,6 +1065,38 @@ test('models: built-ins first, then extras, then whatever else is in use', () =>
   assert.deepEqual([atlas.design, atlas.activeAgents], ['generic', 0], 'metered by the plan, nobody on it');
   assert.equal(zeta.activeAgents, 1);
   for (const m of models) assert.deepEqual(Object.keys(m).sort(), ['activeAgents', 'design', 'key', 'label', 'rate', 'style', 'tokens']);
+});
+
+test('collector: a question handed over by the hook shows on its session, answerable, until it is settled', (t) => {
+  const fx = fixture(t);
+  fx.session({ status: 'busy' });
+  fx.append(fx.transcript(), assistant({ at: T0 - 20_000, block: toolUse('Edit') }));
+  const desk = new QuestionDesk({ now: fx.now, waitMs: MIN });
+  t.after(() => desk.close());
+  const collector = createCollector({
+    configDir: fx.configDir, dataDir: path.join(path.dirname(fx.configDir), 'data'), now: fx.now, isAlive: fx.isAlive,
+    probe: async () => REPORT, usageIntervalMs: MIN, desk,
+  });
+  assert.equal(collector.tick().agents[0].question, null);
+  // The transcript does not have the question yet while the hook waits: the desk does.
+  desk.ask({ sessionId: SESSION, toolUseId: 'toolu_d1', input: ASK_INPUT });
+  desk.ask({ sessionId: 'another-session', toolUseId: 'toolu_d2', input: ASK_INPUT });
+  const [main] = collector.tick().agents;
+  assert.equal(main.status, 'waiting');
+  assert.equal(main.question.id, 'toolu_d1');
+  assert.equal(main.question.answerable, true);
+  assert.equal(main.question.expiresAt, T0 + MIN);
+  // A question of a session the shelter does not show cannot be answered here: after a few
+  // seconds it goes back to its terminal instead of waiting unseen.
+  assert.ok(desk.forSession('another-session'), 'not yet');
+  fx.t += 6_000;
+  collector.tick();
+  assert.equal(desk.forSession('another-session'), null, 'handed back');
+  assert.ok(desk.forSession(SESSION), 'a shown one keeps waiting');
+  desk.release('toolu_d1');
+  const [after] = collector.tick().agents;
+  assert.equal(after.question, null, 'released: back to the terminal');
+  assert.equal(after.status, 'working');
 });
 
 test('collector: fixture config dir in, contract Snapshot out', async (t) => {
@@ -1051,12 +1174,12 @@ test('collector: its snapshots are accepted by derive()', async (t) => {
 
 test('config: defaults, overrides and bad values', (t) => {
   const root = tempDir(t);
-  assert.deepEqual(loadConfig(root), { port: null, usageIntervalSec: 60, extraModels: [] }, 'no file: defaults');
+  assert.deepEqual(loadConfig(root), { port: null, usageIntervalSec: 60, questionWaitSec: 60, extraModels: [] }, 'no file: defaults');
 
   const example = JSON.parse(fs.readFileSync(new URL('../shelter.config.example.json', import.meta.url), 'utf8'));
   fs.writeFileSync(path.join(root, 'shelter.config.json'), JSON.stringify(example));
   assert.deepEqual(loadConfig(root), {
-    port: 4780, usageIntervalSec: 60,
+    port: 4780, usageIntervalSec: 60, questionWaitSec: 60,
     extraModels: [{ key: 'nova', design: 'generic', label: 'Nova', match: 'nova', style: { accent: 41, accent2: 31, variant: 2 } }],
   });
 
@@ -1067,12 +1190,18 @@ test('config: defaults, overrides and bad values', (t) => {
   }, (w) => warnings.push(w));
   assert.equal(cfg.port, null);
   assert.equal(cfg.usageIntervalSec, 15, 'the probe interval has a floor');
+  // a timer cannot wait longer than ~24.8 days; beyond that Node fires it at once, every time
+  assert.equal(normalizeConfig({ usageIntervalSec: 3_000_000 }).usageIntervalSec, 3600, 'and a ceiling');
+  // a question waits in the shelter at most 90 s: the hook's own timeout is 120 s
+  assert.equal(normalizeConfig({ questionWaitSec: 30 }).questionWaitSec, 30);
+  assert.equal(normalizeConfig({ questionWaitSec: 600 }).questionWaitSec, 90);
+  assert.equal(normalizeConfig({ questionWaitSec: 1 }).questionWaitSec, 5);
   assert.deepEqual(cfg.extraModels, [{ key: 'nova', design: 'generic' }, { key: 'bad', design: 'generic' }]);
   assert.equal(warnings.length, 3);
 
   fs.writeFileSync(path.join(root, 'shelter.config.json'), '{ not json');
   const loadWarnings = [];
-  assert.deepEqual(loadConfig(root, (w) => loadWarnings.push(w)), { port: null, usageIntervalSec: 60, extraModels: [] });
+  assert.deepEqual(loadConfig(root, (w) => loadWarnings.push(w)), { port: null, usageIntervalSec: 60, questionWaitSec: 60, extraModels: [] });
   assert.equal(loadWarnings.length, 1);
 });
 

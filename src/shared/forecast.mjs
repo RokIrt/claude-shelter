@@ -13,36 +13,42 @@ export const LOOKBACK_MS = Object.freeze({ session: 60 * MIN, weekly: 24 * HOUR,
 export const NEAR_MS = Object.freeze({ session: 45 * MIN, weekly: 12 * HOUR, model: 12 * HOUR });
 
 /**
- * Estimate the burn rate of one allowance window, in percent per hour.
+ * Least history a rate is estimated from. A whole-percent tick over a few minutes says
+ * something about a 5-hour session, nothing about a week.
+ */
+export const MIN_SPAN_MS = Object.freeze({ session: 10 * MIN, weekly: 3 * HOUR, model: 3 * HOUR });
+
+/**
+ * Estimate the burn rate of one allowance window, in percent per hour: the usage gained
+ * across the lookback divided by the time it took. That is the true average however the
+ * usage was spread (a workday and a quiet night average out); a fitted slope is not.
+ *
+ * Readings form a step function: a reading holds until the next one, so the last reading
+ * before the lookback gives the level at its start (compacted history keeps only the ends
+ * of a flat stretch, see collector/samples.mjs).
  * @param {{at:number, percent:number}[]} samples readings from the CURRENT window only
  *   (the caller drops readings from before the last reset); any order.
  * @param {number} now epoch ms
  * @param {{scope?:'session'|'weekly'|'model', lookbackMs?:number, minSpanMs?:number}} [opts]
  * @returns {number|null} percent per hour (>= 0), or null when there is not enough history
- *   (fewer than two readings, or readings spanning less than minSpanMs, default 10 minutes).
+ *   (the readings cover less than minSpanMs, by default MIN_SPAN_MS of the scope).
  */
 export function estimateRate(samples, now, opts = {}) {
   if (!Array.isArray(samples) || samples.length < 2) return null;
-  const lookback = opts.lookbackMs ?? LOOKBACK_MS[opts.scope ?? 'weekly'] ?? LOOKBACK_MS.weekly;
-  const minSpan = opts.minSpanMs ?? 10 * MIN;
+  const scope = opts.scope ?? 'weekly';
+  const lookback = opts.lookbackMs ?? LOOKBACK_MS[scope] ?? LOOKBACK_MS.weekly;
+  const minSpan = opts.minSpanMs ?? MIN_SPAN_MS[scope] ?? MIN_SPAN_MS.weekly;
+  const start = now - lookback;
   const pts = samples
-    .filter((s) => s && Number.isFinite(s.at) && Number.isFinite(s.percent) && s.at <= now && s.at >= now - lookback)
+    .filter((s) => s && Number.isFinite(s.at) && Number.isFinite(s.percent) && s.at <= now)
     .sort((a, b) => a.at - b.at);
-  if (pts.length < 2) return null;
-  const span = pts[pts.length - 1].at - pts[0].at;
-  if (span < minSpan) return null;
-  // Readings are whole percents, so a least-squares slope is steadier than end points.
-  let sx = 0, sy = 0;
-  for (const p of pts) { sx += p.at; sy += p.percent; }
-  const mx = sx / pts.length, my = sy / pts.length;
-  let num = 0, den = 0;
-  for (const p of pts) { num += (p.at - mx) * (p.percent - my); den += (p.at - mx) * (p.at - mx); }
-  if (den === 0) return null;
-  // Spread the slope over the whole lookback when the readings stop short of now:
-  // usage that ended a while ago should count as a lower rate, not the peak rate.
-  const slopePerMs = num / den;
-  const idle = Math.max(0, now - pts[pts.length - 1].at);
-  const rate = slopePerMs * HOUR * (span / (span + idle));
+  let i = pts.findIndex((p) => p.at > start);
+  if (i < 0) i = pts.length;
+  const first = i > 0 ? { at: start, percent: pts[i - 1].percent } : pts[0];
+  const last = pts[pts.length - 1];
+  if (!first || last === pts[i - 1] || last.at - first.at < minSpan) return null;
+  // Spread over the time up to now: usage that ended a while ago counts as a lower rate.
+  const rate = ((last.percent - first.percent) / (now - first.at)) * HOUR;
   return Math.max(0, Math.round(rate * 1000) / 1000);
 }
 

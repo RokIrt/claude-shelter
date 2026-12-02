@@ -7,7 +7,13 @@ export const DEFAULT_PORT = 4780;
 export const DEFAULT_USAGE_INTERVAL_SEC = 60;
 /** The usage probe starts a CLI process; never let a config make it hammer the plan API. */
 export const MIN_USAGE_INTERVAL_SEC = 15;
+/** ... nor make it so long that the readings are useless (and the timer overflows). */
+export const MAX_USAGE_INTERVAL_SEC = 3600;
 export const CONFIG_FILE = 'shelter.config.json';
+/** How long a question waits for an answer in the shelter before the terminal asks it. */
+export const DEFAULT_QUESTION_WAIT_SEC = 60;
+/** ... kept well inside the hook's own 120 s timeout. */
+export const MAX_QUESTION_WAIT_SEC = 90;
 
 const DESIGNS = new Set(['fable', 'opus', 'sonnet', 'haiku', 'generic']);
 
@@ -58,10 +64,10 @@ function cleanModel(m, warn) {
 
 /**
  * Validate a parsed config object. Unknown keys are ignored, bad values fall back to defaults.
- * @returns {{port:number|null, usageIntervalSec:number, extraModels:object[]}}
+ * @returns {{port:number|null, usageIntervalSec:number, questionWaitSec:number, extraModels:object[]}}
  */
 export function normalizeConfig(raw, warn = () => {}) {
-  const cfg = { port: null, usageIntervalSec: DEFAULT_USAGE_INTERVAL_SEC, extraModels: [] };
+  const cfg = { port: null, usageIntervalSec: DEFAULT_USAGE_INTERVAL_SEC, questionWaitSec: DEFAULT_QUESTION_WAIT_SEC, extraModels: [] };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return cfg;
 
   if (raw.port != null) {
@@ -70,8 +76,13 @@ export function normalizeConfig(raw, warn = () => {}) {
   }
   if (raw.usageIntervalSec != null) {
     const n = Number(raw.usageIntervalSec);
-    if (Number.isFinite(n) && n > 0) cfg.usageIntervalSec = Math.max(MIN_USAGE_INTERVAL_SEC, n);
+    if (Number.isFinite(n) && n > 0) cfg.usageIntervalSec = Math.min(MAX_USAGE_INTERVAL_SEC, Math.max(MIN_USAGE_INTERVAL_SEC, n));
     else warn(`"usageIntervalSec" must be a positive number; using ${DEFAULT_USAGE_INTERVAL_SEC}`);
+  }
+  if (raw.questionWaitSec != null) {
+    const n = Number(raw.questionWaitSec);
+    if (Number.isFinite(n) && n > 0) cfg.questionWaitSec = Math.min(MAX_QUESTION_WAIT_SEC, Math.max(5, n));
+    else warn(`"questionWaitSec" must be a positive number; using ${DEFAULT_QUESTION_WAIT_SEC}`);
   }
   if (Array.isArray(raw.extraModels)) {
     const seen = new Set();

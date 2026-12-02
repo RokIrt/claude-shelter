@@ -11,6 +11,7 @@ import * as FX from '../src/gfx/fx.mjs';
 import * as ENV from '../src/gfx/env.mjs';
 import * as ACT from '../src/gfx/actors.mjs';
 import { savePng } from './png.mjs';
+import { outPath as defaultOut } from './main.mjs';
 
 const t = Number(process.argv[2] ?? 1.3);
 const fb = new Framebuffer(960, 760);
@@ -114,5 +115,5 @@ FX.drawSmoke(fb, 760, y + 56, 50, t, 1, 4);
 FX.drawFire(fb, 820, y + 56, 30, 30, t, 1, 6);
 
 // Optional 3rd argument: output path (so several people can render at once without clobbering).
-const outPath = process.argv[3] ?? new URL('../out/sheet.png', import.meta.url).pathname;
+const outPath = process.argv[3] ?? defaultOut('../out/sheet.png', import.meta.url);
 console.log(savePng(fb, outPath, 2));

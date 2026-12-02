@@ -11,6 +11,7 @@
 import { C } from './palette.mjs';
 import { Framebuffer, sprite, hash } from './fb.mjs';
 import { RESIDENT_W, RESIDENT_H, STATION_W, STATION_H, BUBBLE_W, BUBBLE_H } from './geom.mjs';
+import { drawText, textWidth, FONT_W, FONT_H } from './font.mjs';
 
 /** Uniform colours per model key; unknown keys fall back to `generic`. [main, shade, trim] */
 export const UNIFORMS = {
@@ -22,7 +23,7 @@ export const UNIFORMS = {
 };
 
 /** Every icon name drawIcon / drawBubble understands. */
-export const ICONS = ['code', 'doc', 'search', 'check', 'shell', 'plan', 'think', 'web', 'delegate', 'wait', 'zzz', 'alert', 'fire', 'power', 'done', 'hello'];
+export const ICONS = ['code', 'doc', 'search', 'check', 'shell', 'plan', 'think', 'web', 'delegate', 'wait', 'zzz', 'alert', 'fire', 'power', 'done', 'hello', 'ask'];
 
 // ---------------------------------------------------------------------------------
 // Sprite plumbing
@@ -784,6 +785,7 @@ const ICON_ART = {
   power: ['....##.', '...##..', '..##...', '.#####.', '...##..', '..##...', '.##....'],
   done: ['.#.....', '.####..', '.######', '.####..', '.#.....', '.#.....', '###....'],
   hello: ['.......', '.#...#.', '.#...#.', '.......', '#.....#', '.#...#.', '..###..'],
+  ask: ['..###..', '.#...#.', '.....#.', '....#..', '...#...', '.......', '...#...'],
   '?': ['..###..', '.#...#.', '....#..', '...#...', '...#...', '.......', '...#...'],
 };
 // Pre-flattened pixel offsets: [dx0, dy0, dx1, dy1, ...]
@@ -842,6 +844,70 @@ export function drawBubble(fb, cx, y, icon, t, tone = 'normal') {
   const x = cx - (BUBBLE_W >> 1), top = y - BUBBLE_H - 2 - bob;
   fb.blit(tinted(BUBBLE, tn.cols), x, top);
   drawIcon(fb, x + 2, top + 2, icon, tn.icon);
+}
+
+// ---------------------------------------------------------------------------------
+// Speech bubbles (an agent asking the user something)
+// ---------------------------------------------------------------------------------
+
+const SPEECH_PAD = 3;      // text inset from the outline
+const SPEECH_TAIL = 4;     // tail height below the body
+const SPEECH_MAX = 16;     // characters shown
+
+/** What a speech bubble says: one line of the font's characters (accents folded, rest dropped). */
+export function speechText(text) {
+  const s = String(text ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase()
+    .replace(/[^ -~]/g, '').replace(/\s+/g, ' ').trim();
+  const cut = s.length > SPEECH_MAX ? `${s.slice(0, SPEECH_MAX - 1).trimEnd()}.` : s;
+  return cut || '?';
+}
+
+/**
+ * Size of the speech bubble for some text, tail included: {w, h}. The body is h - SPEECH_TAIL
+ * tall; the bubble is drawn with drawSpeech at the same text.
+ */
+export function speechSize(text) {
+  const body = FONT_H + 2 * SPEECH_PAD - 1;
+  return { w: textWidth(speechText(text)) + 2 * SPEECH_PAD + 2, h: body + SPEECH_TAIL };
+}
+
+/**
+ * A comic-strip speech bubble: white, ink outline, rounded corners, a tail down to the speaker
+ * and its text in ink, with a red question mark ticking at the end. (x, y) is its top-left;
+ * the tail tip is at (tailX, y + h - 1). It bobs by a pixel and pops in over the first 0.25 s.
+ * @param {number} age seconds since the bubble appeared (for the pop)
+ */
+export function drawSpeech(fb, x, y, text, tailX, t, age = 1) {
+  x = Math.floor(x); y = Math.floor(y); tailX = Math.floor(tailX);
+  const str = speechText(text);
+  const { w, h } = speechSize(str);
+  const body = h - SPEECH_TAIL;
+  const bob = Math.floor(t * 1.4) & 1;
+  if (age < 0.25) {                                       // pop: a small round puff first
+    const r = 2 + Math.floor((age / 0.25) * 4);
+    fb.disc(tailX, y + body - r, r + 1, C.INK); fb.disc(tailX, y + body - r, r, C.WHITE);
+    return;
+  }
+  const top = y - bob;
+  // body: rounded rectangle, ink rim
+  fb.rect(x + 1, top, w - 2, body, C.INK);
+  fb.rect(x, top + 1, w, body - 2, C.INK);
+  fb.rect(x + 1, top + 1, w - 2, body - 2, C.WHITE);
+  fb.hline(x + 2, top + body - 2, w - 4, C.STEEL_LL);     // soft shade along the bottom
+  // tail: from the body edge down to the speaker, leaning toward the bubble's middle
+  const tx = Math.max(x + 3, Math.min(x + w - 5, tailX));
+  const lean = tailX < x + (w >> 1) ? 1 : -1;
+  for (let i = 0; i < SPEECH_TAIL + bob; i++) {
+    const yy = top + body - 1 + i, xx = tx - lean * Math.floor(i / 2);
+    fb.hline(xx - 1, yy, 3 - Math.min(2, i >> 1) + 1, C.INK);
+    if (i < SPEECH_TAIL - 1) fb.hline(xx, yy, Math.max(1, 2 - (i >> 1)), C.WHITE);
+  }
+  fb.hline(tx - 1, top + body - 2, 3, C.WHITE);           // open the rim where the tail joins
+  // words; a trailing question mark blinks red to draw the eye
+  const q = str.endsWith('?');
+  const words = q ? str.slice(0, -1) : str;
+  drawText(fb, x + SPEECH_PAD + 1, top + SPEECH_PAD, words, C.INK);
+  if (q) drawText(fb, x + SPEECH_PAD + 1 + words.length * FONT_W, top + SPEECH_PAD, '?', Math.floor(t * 2) & 1 ? C.RED : C.INK);
 }
 
 // ---------------------------------------------------------------------------------
