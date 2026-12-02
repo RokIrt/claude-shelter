@@ -1,6 +1,7 @@
 // Snapshot -> ShelterState, and ShelterState pairs -> ShelterEvents. Pure, isomorphic.
 import { projectLimit, heatOf, formatDuration } from './forecast.mjs';
 import { zeroRate, zeroTokens } from './models.mjs';
+import { normalizeQuestion } from './question.mjs';
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 const HOUR = 3_600_000;
@@ -129,12 +130,15 @@ export function derive(snap, opts = {}) {
 
   const residents = agents.map((a) => {
     const role = roleOf(a);
+    // An open question to the user (AskUserQuestion), cleaned again: snapshots are not trusted.
+    const question = a.status === 'done' ? null : normalizeQuestion(a.question, a.question?.id, a.question?.at);
     const machine = machineOf.get(a.modelKey) ?? null;
     const stale = staleIds.has(a.id);
     const blocked = active(a) && !!machine && !machine.powered;
     // Working: at its model's machine. Waiting for input: in the control room, at the
     // console. Session inactive (no activity for STALE_AFTER_MS): in the lounge.
-    const place = a.status === 'done' ? 'exit' : stale ? 'lounge' : a.status === 'waiting' ? 'control' : 'machine';
+    // An open question keeps it at the console however long it waits: it waits for the user.
+    const place = a.status === 'done' ? 'exit' : question ? 'control' : stale ? 'lounge' : a.status === 'waiting' ? 'control' : 'machine';
     const idleMs = Math.max(0, now - (a.lastActiveAt ?? now));
     let icon = ICON[a.activity] ?? 'think';
     let mood = 'focused';
@@ -142,6 +146,8 @@ export function derive(snap, opts = {}) {
     else if (blocked) {
       icon = machine.status === 'fire' ? 'fire' : machine.status === 'pitstop' ? 'power' : 'alert';
       mood = machine.status === 'fire' || machine.status === 'emergency' ? 'shocked' : 'worried';
+    } else if (question) {
+      icon = 'ask'; mood = 'neutral';
     } else if (stale || a.status === 'waiting') {
       const asleep = stale || idleMs > 5 * 60_000;
       icon = asleep ? 'zzz' : 'wait'; mood = asleep ? 'sleepy' : 'neutral';
@@ -154,7 +160,7 @@ export function derive(snap, opts = {}) {
       parentId: a.parentId ?? null, parentName: parent?.name ?? null,
       model: a.model, modelKey: a.modelKey, place, status: a.status, activity: a.activity,
       station: STATION[role], icon, mood, blocked, stale,
-      tool: a.tool ?? null, task: a.task ?? null,
+      tool: a.tool ?? null, task: a.task ?? null, question,
       startedAt: a.startedAt, lastActiveAt: a.lastActiveAt,
       tokens: a.tokens ?? zeroTokens(), rate: a.rate ?? zeroRate(),
     };
@@ -207,6 +213,10 @@ function buildAlerts(state, views) {
       out.push({ id: `${who}:forecast`, level: 'info', scope: v.scope, modelKey: v.modelKey, text: v.forecast });
     }
   }
+  for (const r of state.residents) {
+    if (!r.question) continue;
+    out.push({ id: `agent:${r.id}:${r.question.id}`, level: 'warn', scope: 'agent', modelKey: null, agentId: r.id, text: `${r.name} asks: ${r.question.items[0].question}` });
+  }
   const g = state.generator;
   if (g.running) {
     const used = g.utilization != null ? ` (${Math.round(g.utilization * 100)}% of the monthly credit limit used)` : '';
@@ -239,6 +249,7 @@ export function diffStates(prev, next) {
     }
     if (p.status !== 'done' && r.status === 'done') events.push({ type: 'agent_left', id: r.id });
     if (p.modelKey !== r.modelKey) events.push({ type: 'agent_model_changed', id: r.id, from: p.modelKey, to: r.modelKey });
+    if (r.question && r.question.id !== p.question?.id) events.push({ type: 'agent_asked', id: r.id });
   }
   for (const p of was.values()) {
     if (!is.has(p.id) && p.status !== 'done') events.push({ type: 'agent_left', id: p.id });

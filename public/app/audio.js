@@ -419,6 +419,7 @@ export function createAudio() {
       case 'agent_arrived': return shot('arrive', 0.16, 1.5, 0.35, (t) => ding(t, 1 + 0.06 * ((lastShot.size + Math.floor(t * 7)) % 3)));
       case 'agent_left': return shot('left', 0.2, 1.1, 0.3, chime);
       case 'agent_model_changed': return shot('model', 0.25, 0.3, 0.25, (t) => clunk(t));
+      case 'agent_asked': return shot('ask', 1, 1.6, 0, (t) => { ding(t, 1); ding(t + 0.14, 1.26); });   // "ding-ding?": a question for you
       case 'limit_warning': return shot(`warn:${scope}:${e.modelKey ?? ''}`, 1, 0.4, 0, chirp);
       case 'limit_reached':
         if (scope === 'weekly') return shot('reach:weekly', 2, 3.2, 0, explosion);

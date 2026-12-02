@@ -690,6 +690,12 @@ const ageText = (ms) => {
 function activityOf(ctx, r) {
   if (r.blocked) return sp('BLOCKED', K.bad, { b: true, em: true });
   if (r.status === 'done') return sp('clocking out', K.dim);
+  if (r.question) {
+    // What it asks, in its own short words (the header), else the start of the question.
+    const it = r.question.items[0];
+    const what = clean(it.header ?? it.question).replace(/[?.!:]+$/, '');
+    return sp(`? ${what}`, K.warn, { b: true });
+  }
   if (r.status === 'waiting' || r.stale) {
     const idle = Number.isFinite(r.lastActiveAt) ? ` ${ageText(ctx.now - r.lastActiveAt)}` : '';
     return sp(`${r.mood === 'sleepy' ? 'asleep' : 'waiting'}${idle}`, K.dim);
@@ -701,6 +707,7 @@ function activityOf(ctx, r) {
 function crewGlyph(ctx, r) {
   const g = sp(ROLE_GLYPH[r.role] ?? 'o', ctx.accentOf(r.modelKey), { b: r.status === 'working' });
   if (r.blocked) return [g, sp('!', K.bad, { b: true, em: true })];
+  if (r.question) return [g, sp('?', K.warn, { b: true })];
   if ((r.status === 'waiting' || r.stale) && r.mood === 'sleepy') return [g, sp('z', K.dim)];
   return [g];
 }

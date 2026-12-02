@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { Framebuffer } from '../src/gfx/fb.mjs';
 import * as G from '../src/gfx/geom.mjs';
 import { createWorld } from '../src/world/world.mjs';
+import { C } from '../src/gfx/palette.mjs';
 import { computeLayout, machineRoom } from '../src/world/layout.mjs';
 import { lifeDebug } from '../src/world/life.mjs';
 import { busDoorX, groundY, LEAVERS_PER_BUS, MAX_HOUSE_WAIT } from '../src/world/life-bus.mjs';
@@ -349,6 +350,44 @@ test('an agent that is already done when first seen never appears; a recurring i
   assert.ok(!seenDone, 'a finished agent popped up');
   assert.ok(seenAgain, 'the recurring id never arrived');
 });
+
+// ───────────────────────────── questions ─────────────────────────────
+
+for (const layout of LAYOUTS) {
+  test(`an agent with an open question gets a speech bubble that can be clicked (${layout})`, () => {
+    const QUESTION = { id: 'toolu_q', at: EPOCH, items: [{ header: 'Deploy', question: 'Deploy the docs site now?', multiSelect: false, options: [{ label: 'Yes', description: null }, { label: 'Later', description: null }] }] };
+    const snap = (t) => {
+      const s = scenarioSnapshot('calm', 40, EPOCH + t * 1000);
+      const docs = s.agents.find((a) => a.id === 'sim-main-2');   // waits at the console in a calm shift
+      if (t < 30) docs.question = QUESTION;
+      return s;
+    };
+    let seen = null, after = null;
+    drive({
+      layout, t1: 36, snap,
+      onFrame(world, t, state, events, L) {
+        const speech = lifeDebug.last.debug().speech;
+        if (Math.abs(t - 25) < 1e-6) {
+          seen = speech;
+          const fb = render(world);
+          const b = speech.find((q) => q.id === 'sim-main-2');
+          assert.ok(b, `${layout}: no speech bubble over the agent that asks`);
+          assert.equal(speech.length, 1, 'only the agent that asks has one');
+          const box = world.locate({ type: 'resident', id: 'sim-main-2' });
+          assert.ok(b.y + b.h <= box.y + 1 && b.x <= box.x + box.w && b.x + b.w >= box.x, `${layout}: the bubble sits above its agent (${JSON.stringify(b)} vs ${JSON.stringify(box)})`);
+          assert.ok(b.w > G.BUBBLE_W, 'wide enough for words');
+          let white = 0;
+          for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) if ((fb.get(x, y) & 63) === C.WHITE) white++;
+          assert.ok(white > b.w * 2, `${layout}: the bubble is drawn (${white} white pixels)`);
+          assert.deepEqual(world.pick(b.x + (b.w >> 1), b.y + 2), { type: 'resident', id: 'sim-main-2' }, 'clicking the bubble picks its agent');
+        }
+        if (Math.abs(t - 35) < 1e-6) after = speech;
+      },
+    });
+    assert.ok(seen, 'checked');
+    assert.deepEqual(after, [], 'answered: the bubble is gone');
+  });
+}
 
 // ───────────────────────────── the staff bus ─────────────────────────────
 

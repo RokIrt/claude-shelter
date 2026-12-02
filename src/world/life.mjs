@@ -20,7 +20,7 @@
 import * as G from '../gfx/geom.mjs';
 import { C } from '../gfx/palette.mjs';
 import { hash } from '../gfx/fb.mjs';
-import { drawResident, drawWorkstation, drawBubble, SIT_DROP } from '../gfx/actors.mjs';
+import { drawResident, drawWorkstation, drawBubble, drawSpeech, speechSize, SIT_DROP } from '../gfx/actors.mjs';
 import { drawElevatorCar, drawElevatorDoors } from '../gfx/env.mjs';
 import { createCar, resetCar, stepCar, stopY, riderCount, CAP, RIDER_DX, OUT, DOWN, UP, CROSS } from './life-car.mjs';
 import { createItems } from './life-items.mjs';
@@ -116,6 +116,8 @@ export function createLife() {
   const wsOpts = { active: false, facing: 1, seed: 0 };
   // bubble layout scratch
   const bub = [], bx = [], by = [];
+  // speech bubbles of residents asking the user something: {r, x, y, w, h, text}, laid out by update()
+  const speech = [];
 
   // ───────────────────────────── geometry helpers ─────────────────────────────
 
@@ -161,7 +163,7 @@ export function createLife() {
     const viaBus = !placeNow && !bus.takeLeaver(rs.id);
     const r = {
       id: rs.id, seed: strSeed(rs.id), rs, seenFrame: frame,
-      leaving: false, arriving: !placeNow, gone: false, onBus: false,
+      leaving: false, arriving: !placeNow, gone: false, onBus: false, speech: null,
       mode: placeNow ? 'stand' : viaBus ? 'bus' : 'wait', stop: -1, x: L.shaft.cx, y: L.surfaceStopY, side: 1, facing: 1, moving: false,
       tStop: -1, tX: 0, tPose: 'idle', tFacing: 1, tKind: 'post', tRoom: null, tSig: -1, wsX: NaN,
       tripStart: t, arrived: false,
@@ -469,7 +471,7 @@ export function createLife() {
   const atStation = (r) => r.mode === 'stand' && r.arrived && r.tKind === 'post' && r.pool && r.pool.kind === 'machine';
 
   function bubbleShown(r) {
-    if (r.mode === 'bus') return false;   // no room for a bubble under the sky
+    if (r.mode === 'bus' || r.speech) return false;   // no room under the sky; a question says it all
     if (r.rs.blocked || r.arriving || r.leaving || r.cheerUntil > t) return true;
     if (selId === r.id) return true;
     if (!atStation(r)) return true;
@@ -491,6 +493,29 @@ export function createLife() {
     const tone = bubbleTone(r);
     const base = tone === 'alert' ? 0 : tone === 'warn' ? 1 : r.arriving || r.leaving ? 2 : 3;
     return base * 4096 + ((Math.imul(r.seed ^ epoch, 0x9e3779b1) >>> 0) & 4095);
+  }
+
+  /** What an open question's bubble says: its header (or the question's first words). */
+  function speechOf(q) {
+    const it = q.items[0];
+    const head = it.header ?? it.question.split(' ').slice(0, 3).join(' ');
+    return `${head.replace(/[?.!:]+$/, '')}${q.items.length > 1 ? ` +${q.items.length - 1}` : ''}?`;
+  }
+
+  /** Speech bubbles over everyone standing who has an open question, clamped to the world. */
+  function layoutSpeech() {
+    speech.length = 0;
+    for (const r of list) {            // everyone: a rider or climber loses its bubble until it stands again
+      const q = r.rs.question;
+      if (!q || r.mode !== 'stand' || !r.vis) { r.speech = null; continue; }
+      if (!r.speech || r.speech.id !== q.id) r.speech = { id: q.id, since: t };
+      const text = speechOf(q);
+      const { w, h } = speechSize(text);
+      const head = Math.floor(r.dy) - G.RESIDENT_H - 1 + (r.pose === 'sit' ? SIT_DROP : 0);
+      const x = Math.max(1, Math.min(L.w - w - 1, Math.floor(r.dx) - (w >> 1)));
+      const y = Math.max(1, head - h);
+      speech.push({ r, x, y, w, h, text });
+    }
   }
 
   function inRoom(r, rm) { return rm && r.stop === rm.row && r.x >= rm.x && r.x < rm.x + rm.w; }
@@ -585,6 +610,7 @@ export function createLife() {
       floorList.length = 0; carList.length = 0; ladderList.length = 0;
       for (const r of list) if (r.mode === 'stand' && r.arrived) computeDrawState(r);
       for (const r of list) if (!(r.mode === 'stand' && r.arrived)) computeDrawState(r);
+      layoutSpeech();
 
       items.update(c);
     },
@@ -636,9 +662,11 @@ export function createLife() {
       }
       for (const r of ladderList) if (bubbleShown(r)) bub.push(r);
       for (const r of bub) r.rank = bubbleRank(r, epoch);
+      // speech bubbles take their space first and are drawn last, on top of everything
+      let n = 0;
+      for (const s of speech) { bx[n] = s.x + (s.w >> 1); by[n] = s.y + s.h; n++; }
       bub.sort((a, b) => a.rank - b.rank);
       // Greedy placement: at head height, else one bubble higher, else wait for its turn.
-      let n = 0;
       const W = G.BUBBLE_W + 1, H = G.BUBBLE_H + 3;
       for (const r of bub) {
         const x = Math.floor(r.dx);
@@ -653,11 +681,17 @@ export function createLife() {
           if (free) { bx[n] = x; by[n] = yy; n++; placed = true; drawBubble(fb, x, yy, bubbleIcon(r), tt, bubbleTone(r)); }
         }
       }
+      for (const s of speech) drawSpeech(fb, s.x, s.y, s.text, s.r.dx, tt, tt - s.r.speech.since);
     },
 
     /** @returns {import('./world.mjs').Pick|null} the top-most resident at (x, y), if any */
     pick(x, y, c) {
       if (!L || c.layout.key !== L.key) return null;
+      // a question's bubble is the biggest thing to click on, and it is on top
+      for (let i = speech.length - 1; i >= 0; i--) {
+        const s = speech[i];
+        if (x >= s.x && x < s.x + s.w && y >= s.y - 1 && y < s.y + s.h) return { type: 'resident', id: s.r.id };
+      }
       for (let pass = 0; pass < 2; pass++) {
         const hx = pass ? 7 : 5, top = pass ? G.RESIDENT_H + 2 : G.RESIDENT_H, bot = pass ? 1 : 0;
         for (const lst of [ladderList, carList, floorList]) {
@@ -685,6 +719,7 @@ export function createLife() {
       return {
         car: { at: car.at, y: car.y, phase: car.phase, door: car.door, riders: car.slots.filter(Boolean).map((r) => r.id) },
         bus: bus.debug(),
+        speech: speech.map((s) => ({ id: s.r.id, x: s.x, y: s.y, w: s.w, h: s.h, text: s.text })),
         residents: list.map((r) => ({
           id: r.id, mode: r.mode, stop: r.stop, x: r.x, y: r.y, vis: r.vis, arrived: r.arrived, leaving: r.leaving,
           tStop: r.tStop, tX: r.tX, tKind: r.tKind, tripStart: r.tripStart, pose: r.pose, pool: r.pool?.kind ?? null, poolIdx: r.poolIdx,

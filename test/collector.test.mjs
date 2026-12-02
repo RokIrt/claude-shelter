@@ -220,6 +220,75 @@ test('transcript: title, model hints, sidechains, junk lines', () => {
   assert.equal(sub.tokens.input, 7);
 });
 
+// ───────────────────────────── questions (AskUserQuestion) ─────────────────────────────
+
+const ASK_INPUT = {
+  questions: [{
+    question: 'Which database should the shelter use for history?', header: 'Database', multiSelect: false,
+    options: [{ label: 'SQLite', description: 'One file next to the app' }, { label: 'JSON', description: 'What it uses today' }],
+  }],
+};
+const ask = (id, input = ASK_INPUT, msgId = `msg_${++seq}`, at = T0) => assistant({ id: msgId, at, block: { type: 'tool_use', id, name: 'AskUserQuestion', input } });
+const answer = (id, at = T0 + MIN) => ({
+  type: 'user', timestamp: new Date(at).toISOString(), uuid: `uuid-${++seq}`,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'User has answered your questions: "Which database…"="SQLite".' }] },
+  toolUseResult: { questions: ASK_INPUT.questions, answers: { 'Which database should the shelter use for history?': 'SQLite' } },
+});
+
+test('transcript: an AskUserQuestion is the open question until its answer arrives', () => {
+  const s = new TranscriptStats({ main: true });
+  assert.equal(s.question, null);
+  s.consumeLine(JSON.stringify(ask('toolu_q1')));
+  assert.deepEqual(s.question, {
+    id: 'toolu_q1', at: T0,
+    items: [{
+      header: 'Database', question: 'Which database should the shelter use for history?', multiSelect: false,
+      options: [{ label: 'SQLite', description: 'One file next to the app' }, { label: 'JSON', description: 'What it uses today' }],
+    }],
+  });
+  assert.equal(s.activity, 'plan');
+  s.consumeLine(JSON.stringify(answer('toolu_other')));
+  assert.ok(s.question, 'the answer to another tool call does not close it');
+  s.consumeLine(JSON.stringify(answer('toolu_q1')));
+  assert.equal(s.question, null, 'answered');
+});
+
+test('transcript: the next assistant message also ends a question (answered elsewhere, or skipped)', () => {
+  const s = new TranscriptStats({ main: true });
+  s.consumeLine(JSON.stringify(ask('toolu_q2', ASK_INPUT, 'msg_ask')));
+  s.consumeLine(JSON.stringify(assistant({ id: 'msg_ask', block: { type: 'text', text: 'same message, another line' } })));
+  assert.ok(s.question, 'a later line of the asking message keeps it open');
+  s.consumeLine(JSON.stringify(assistant({ id: 'msg_next', block: { type: 'text', text: 'moving on' } })));
+  assert.equal(s.question, null);
+});
+
+test('transcript: a question whose input was saved unparsed is read from the raw JSON; junk is no question', () => {
+  const s = new TranscriptStats({ main: true });
+  s.consumeLine(JSON.stringify(ask('toolu_q3', { __unparsedToolInput: { raw: JSON.stringify(ASK_INPUT), len: 9 } })));
+  assert.equal(s.question?.items[0].header, 'Database');
+  for (const input of [{}, { questions: [] }, { questions: 'x' }, { __unparsedToolInput: { raw: '{"questions":[{"quest' } }, null]) {
+    const j = new TranscriptStats({ main: true });
+    j.consumeLine(JSON.stringify(ask('toolu_bad', input)));
+    assert.equal(j.question, null, JSON.stringify(input));
+  }
+});
+
+test('agents: a session with an open question waits in the control room and carries the question', (t) => {
+  const fx = fixture(t);
+  fx.session({ status: 'busy' });   // whatever the session file says
+  fx.append(fx.transcript(), ask('toolu_q4', ASK_INPUT, 'msg_q4', T0 - 5_000));
+  const tracker = fx.tracker();
+  let [main] = tracker.update(fx.now());
+  assert.equal(main.status, 'waiting');
+  assert.equal(main.question?.id, 'toolu_q4');
+  assert.equal(main.question.items[0].options.length, 2);
+  fx.t += MIN;
+  fx.append(fx.transcript(), answer('toolu_q4', fx.t - 1000));
+  [main] = tracker.update(fx.now());
+  assert.equal(main.question, null);
+  assert.equal(main.status, 'working');
+});
+
 test('transcript: rate is tokens per minute over the trailing 60 s', () => {
   const s = new TranscriptStats();
   s.consumeLine(JSON.stringify(assistant({ at: T0 - 5 * MIN, usage: usage(1000, 1000, 1000, 1000) })));
@@ -337,6 +406,7 @@ test('agents: a live session becomes a main agent', (t) => {
     startedAt: session.startedAt, lastActiveAt: T0, finishedAt: null,
     tokens: { input: 5, output: 600, cacheRead: 75000, cacheWrite: 17900 },
     rate: { input: 5, output: 600, cacheRead: 75000 },
+    question: null,
   });
   assert.equal(main.task.length, 80);
   assert.ok(main.task.startsWith('Design the water purification subsystem'));
@@ -400,6 +470,7 @@ test('agents: subagent running -> done -> dropped', (t) => {
       startedAt: T0 - 40_000, lastActiveAt: T0 - 20_000, finishedAt: null,
       tokens: { input: 4, output: 40, cacheRead: 400, cacheWrite: 4000 },
       rate: null,
+      question: null,
     });
 
   // A subagent that starts and finishes between two ticks did finish while we watched.

@@ -1,6 +1,7 @@
 // What one agent's transcript says about it: tokens, model, latest activity. Pure
 // (fed line by line), so it works the same for a main session and a subagent.
 import { zeroTokens, zeroRate } from '../shared/models.mjs';
+import { normalizeQuestion } from '../shared/question.mjs';
 
 export const RATE_WINDOW_MS = 60_000;
 const SYNTHETIC = '<synthetic>';
@@ -17,6 +18,20 @@ const TOOL_ACTIVITY = new Map(Object.entries({
   Agent: 'delegate', Task: 'delegate', SendMessage: 'delegate', Workflow: 'delegate',
   EnterPlanMode: 'plan', ExitPlanMode: 'plan', TodoWrite: 'plan', AskUserQuestion: 'plan',
 }));
+
+/** The tool an agent asks the user a multiple-choice question with. */
+const ASK_TOOL = 'AskUserQuestion';
+
+/** The input of an AskUserQuestion call; saved as raw JSON when it could not be parsed in time. */
+function askInput(input) {
+  const raw = input?.__unparsedToolInput?.raw;
+  if (typeof raw !== 'string') return input;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
 
 /** Tools that start another agent; their tool_use ids link a subagent to its spawner. */
 const SPAWN_TOOLS = new Set(['Agent', 'Task', 'Workflow']);
@@ -59,11 +74,15 @@ export class TranscriptStats {
     this.firstTs = null;
     this.lastTs = null;
     this.spawned = new Set();     // tool_use ids of agent-spawning calls made by this agent
+    this.question = null;         // open AskUserQuestion (shared/question.mjs), until it is answered
+    this.questionMsg = null;      // message id that asked it
   }
 
   /** Feed one raw JSONL line. Malformed and irrelevant lines are ignored. */
   consumeLine(line) {
-    if (!RELEVANT.test(line)) return;
+    // While a question is open, the line carrying its answer matters too.
+    const answers = this.question != null && line.includes(this.question.id);
+    if (!answers && !RELEVANT.test(line)) return;
     let entry;
     try {
       entry = JSON.parse(line);
@@ -71,6 +90,12 @@ export class TranscriptStats {
       return;
     }
     if (!entry || typeof entry !== 'object') return;
+
+    if (answers && entry.type === 'user') {
+      const content = Array.isArray(entry.message?.content) ? entry.message.content : [];
+      if (content.some((b) => b?.type === 'tool_result' && b.tool_use_id === this.question.id)) this.#closeQuestion();
+      return;
+    }
 
     if (entry.type === 'ai-title') {
       if (typeof entry.aiTitle === 'string' && entry.aiTitle.trim()) this.title = entry.aiTitle.trim();
@@ -91,6 +116,8 @@ export class TranscriptStats {
     const ts = Date.parse(entry.timestamp);
     this.#stamp(ts);
     this.model = msg.model;
+    // The agent only speaks again once its question was answered (here or anywhere else).
+    if (this.question && msg.id !== this.questionMsg) this.#closeQuestion();
 
     const u = msg.usage;
     if (u && typeof u === 'object') {
@@ -122,10 +149,19 @@ export class TranscriptStats {
         this.tool = block.name;
         this.activity = activityForTool(block.name);
         if (SPAWN_TOOLS.has(block.name) && typeof block.id === 'string') this.spawned.add(block.id);
+        if (block.name === ASK_TOOL) {
+          this.question = normalizeQuestion(askInput(block.input), block.id, Number.isFinite(ts) ? ts : null);
+          this.questionMsg = this.question ? msg.id ?? null : null;
+        }
       } else if (block.type === 'thinking' || block.type === 'redacted_thinking' || block.type === 'text') {
         this.activity = 'think';
       }
     }
+  }
+
+  #closeQuestion() {
+    this.question = null;
+    this.questionMsg = null;
   }
 
   #stamp(ts) {

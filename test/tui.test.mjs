@@ -279,6 +279,20 @@ test('every string from a snapshot is cleaned on the way to the terminal, via de
   }
 });
 
+test('an agent with an open question says so, in place of "waiting"', () => {
+  const snap = scenarioSnapshot('calm', 30, NOW);
+  snap.agents.find((a) => a.id === 'sim-main-2').question = {
+    id: 'toolu_q', at: NOW, items: [{ header: 'Deploy', question: 'Deploy the docs site now?', multiSelect: false, options: [{ label: 'Yes', description: null }] }],
+  };
+  const state = derive(snap, { now: NOW });
+  for (const [cols, rows] of [[60, 40], [100, 50]]) {
+    const text = renderCompact(state, { cols, rows, color: false }).join('\n');
+    assert.match(text, /docs-site.*\? Deploy/, `${cols}x${rows}: the question is next to its agent`);
+  }
+  const crew = renderCompact(state, { cols: 36, rows: 16, color: false }).join('\n');
+  assert.match(crew, /\?/, 'the one-row crew view marks the agent who asks');
+});
+
 test('missing allowance data says so instead of showing 0%', () => {
   const text = renderCompact(EDGE['no readings yet'], { cols: 48, rows: 24, color: false }).join('\n');
   assert.match(text, /Session .*no data/);

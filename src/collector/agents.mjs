@@ -171,7 +171,8 @@ export class AgentTracker {
     const { stats } = state;
     const project = session.cwd ? path.basename(session.cwd) || null : null;
     const mainModel = stats.model ?? stats.requestedModel ?? this.#defaultModel(now) ?? '';
-    const waiting = session.status !== 'busy';
+    // An open question means it waits for the user, whatever the session file says.
+    const waiting = session.status !== 'busy' || stats.question != null;
     const startedAt = session.startedAt ?? stats.firstTs ?? state.firstSeenAt;
     const main = {
       id: session.sessionId,
@@ -192,6 +193,7 @@ export class AgentTracker {
       finishedAt: null,
       tokens: { ...stats.tokens },
       rate: stats.rate(now),
+      question: stats.question,
     };
 
     // Which agent made the tool call that spawned each subagent (nested agents).
@@ -228,6 +230,7 @@ export class AgentTracker {
         finishedAt: sub.finishedAt,
         tokens: { ...s.tokens },
         rate: s.rate(now),
+        question: s.question,
       });
     }
     subs.sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1));

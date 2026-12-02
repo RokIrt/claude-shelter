@@ -585,6 +585,7 @@ export function createUI({ root, actions }) {
     if (a.scope === 'session') return { type: 'switchboard' };
     if (a.scope === 'weekly') return { type: 'reactor' };
     if (a.scope === 'generator') return { type: 'generator' };
+    if (a.scope === 'agent' && a.agentId) return { type: 'resident', id: a.agentId };
     return null;
   }
 
@@ -714,7 +715,9 @@ export function createUI({ root, actions }) {
       noteTone = 'bad';
     }
     const [st, stTone] = RES_STATUS[r.status] ?? [r.status, undefined];
+    if (r.question && !gone) { note = `${r.name} is asking you something and waits for your answer.`; noteTone = 'warn'; }
     const rows = [
+      ...(r.question && !gone ? [{ k: 'question', label: 'Asks', kind: 'question', question: r.question }] : []),
       row('role', 'Role', `${cap(r.role)} · ${r.kind === 'main' ? 'main agent' : 'subagent'}${r.agentType ? ` (${r.agentType})` : ''}`),
       row('task', 'Doing', r.task || '--'),
       row('act', 'Activity', `${ACTIVITY[r.activity] ?? r.activity}${r.tool ? ` · last tool: ${r.tool}` : ''}`),
@@ -868,14 +871,37 @@ export function createUI({ root, actions }) {
       const ul = h('ul', { class: 'i-list' }), empty = h('span', { class: 'dim' });
       dd.append(empty, ul);
       Object.assign(el.__p, { ul, empty });
+    } else if (r.kind === 'question') {
+      el.classList.add('i-ask');
     }
     return el;
+  }
+
+  /** An open question: each item with its header, its text and the options to choose from. */
+  function questionNodes(q) {
+    const out = [];
+    for (const it of q.items) {
+      const head = h('p', { class: 'q-head' });
+      if (it.header) head.append(h('span', { class: 'chip q-chip' }, it.header));
+      head.append(h('span', { class: 'q-text' }, it.question));
+      const opts = h('ol', { class: 'q-opts' }, ...it.options.map((o) => h('li', {},
+        h('span', { class: 'q-label' }, o.label), ...(o.description ? [h('span', { class: 'sub' }, o.description)] : []))));
+      out.push(h('div', { class: 'q-item' }, head, opts,
+        h('p', { class: 'fine' }, it.multiSelect ? 'Pick one or more.' : 'Pick one.')));
+    }
+    out.push(h('p', { class: 'fine q-where' }, 'Answer it in the terminal where this session runs.'));
+    return out;
   }
 
   function patchRow(el, r) {
     const p = el.__p;
     text(p.dt, r.label);
     el.dataset.tone = r.tone ?? '';
+    if (r.kind === 'question') {
+      // A question never changes under its id: rebuild only when a new one is asked.
+      if (el.__qid !== r.question.id) { el.__qid = r.question.id; p.dd.replaceChildren(...questionNodes(r.question)); }
+      return;
+    }
     if (r.kind === 'link') { text(p.btn, r.value); el.__pick = r.pick; return; }
     if (r.kind === 'list') {
       show(p.empty, r.items.length === 0);

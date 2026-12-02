@@ -223,6 +223,21 @@ export function scenarioSnapshot(name, tSec, nowMs) {
     status: busyMain ? 'working' : 'waiting', activity: busyMain ? 'code' : 'idle', task: 'Update the documentation site',
     startedAt: startMs - 3 * HOUR, lastActiveAt: busyMain ? now : now - 14 * 60_000, workedSec: 5200, weight: 0.8,
   }));
+  // While it waits, the docs session asks a question for a while every minute (AskUserQuestion).
+  const docs = agents[agents.length - 1];
+  if (!busyMain && t % CYCLE >= 8 && t % CYCLE < 40) {
+    docs.question = {
+      id: `sim-ask-${Math.floor(t / CYCLE)}`, at: startMs + (Math.floor(t / CYCLE) * CYCLE + 8) * 1000,
+      items: [{
+        header: 'Deploy', question: 'Publish the updated docs site to production now?', multiSelect: false,
+        options: [
+          { label: 'Deploy now', description: 'Build and publish to docs.example.com' },
+          { label: 'Staging first', description: 'Publish to the staging site for a review' },
+          { label: 'Not yet', description: 'Keep working on the pages' },
+        ],
+      }],
+    };
+  }
   // A session left open and untouched for hours: stale, so it waits in the lounge.
   agents.push(mk('sim-main-3', 'main', {
     sessionId: 'sim-main-3', name: 'old-spike', project: 'old-spike', model: 'claude-haiku-5-5',
