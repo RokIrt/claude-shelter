@@ -905,7 +905,8 @@ test('limits: every good probe records a sample, and the burn rate comes from th
   for (let i = 0; i <= 30; i++) {
     fx.next = reportWith([7 + Math.floor(i / 3), 20, 39]);
     await limits.poll();
-    if (i === 5) assert.equal(limits.view().rows[0].ratePctPerHour, null, 'five minutes is not enough history');
+    // The session window began at 21:40 (it resets at 02:40) at 0 %: 8 % in its 25 minutes.
+    if (i === 5) assert.equal(limits.view().rows[0].ratePctPerHour, 19.2, 'five minutes of history, but the window says more');
     fx.t += MIN;
   }
   const store = new SampleStore({ dir: fx.dir }).load();
@@ -916,9 +917,10 @@ test('limits: every good probe records a sample, and the burn rate comes from th
 
   const [session, weekly, fable] = limits.view().rows;
   assert.ok(Math.abs(session.ratePctPerHour - 20) < 2, `session rate ${session.ratePctPerHour} ≈ 20 %/h`);
-  // half an hour says nothing about a week yet
-  assert.equal(weekly.ratePctPerHour, null);
-  assert.equal(fable.ratePctPerHour, null);
+  // Half an hour of history: the rest of the day comes from the window itself, which began
+  // 7 days before its reset (Nov 14 10:00) at 0 %: 20 % and 39 % in its first 36 hours.
+  assert.ok(Math.abs(weekly.ratePctPerHour - 0.544) < 0.01, `weekly ${weekly.ratePctPerHour}`);
+  assert.ok(Math.abs(fable.ratePctPerHour - 1.061) < 0.01, `fable ${fable.ratePctPerHour}`);
 });
 
 test('limits: history survives a restart', async (t) => {
@@ -936,10 +938,12 @@ test('limits: history survives a restart', async (t) => {
 
   limits = fx.make();   // a new process: fresh tracker, same data dir
   assert.deepEqual(limits.view().rows, [], 'rows themselves are not invented from history');
+  assert.equal(new SampleStore({ dir: fx.dir }).load().window('session').length, 30, 'the readings are there for it');
   fx.next = reportWith([40, 20, 39]);
   await limits.poll();
   const rate = limits.view().rows[0].ratePctPerHour;
-  assert.ok(Math.abs(rate - 60) < 3, `first reading after the restart already has a rate (${rate})`);
+  // The window began at 21:40 (it resets at 02:40): 40 % in its 50 minutes.
+  assert.equal(rate, 48, `first reading after the restart already has a rate (${rate})`);
 });
 
 test('limits: a damaged history file is ignored, then replaced', async (t) => {
@@ -980,7 +984,9 @@ test('reset detection: a reset starts a fresh window for the forecast', async (t
     await limits.poll();
     fx.t += MIN;
   }
-  assert.ok(limits.view().rows[0].ratePctPerHour > 100);
+  // 60 % in the last half hour; the half hour before the first reading is taken at the
+  // window's own average, so about 64 %/h over the hour
+  assert.ok(limits.view().rows[0].ratePctPerHour > 60, `rate ${limits.view().rows[0].ratePctPerHour}`);
 
   // The session window rolls over: percent drops, the reset time jumps five hours.
   fx.t = Date.parse(before) + MIN;
