@@ -157,6 +157,33 @@ test('the simulation has an agent asking a question part of the time, but not in
   assert.equal(asking('busy', 20).length, 0, 'everyone is busy working');
 });
 
+test('estimateRate: before the first reading, the level follows the window from 0 % at its start', () => {
+  // The case that prompted this (2026-12-02): history only since 09:28 today, a busy morning.
+  // Weekly window from Mon 30.11. 13:00 (resets 7.12. 13:00), 4 % at 09:28, 16 % at 12:48.
+  const start = Date.UTC(2026, 10, 30, 12, 0), now = Date.UTC(2026, 11, 2, 11, 55);
+  const at = (h, m) => Date.UTC(2026, 11, 2, h - 1, m);   // CET wall clock
+  const weekly = [{ at: at(9, 28), percent: 4 }, { at: at(11, 0), percent: 9 }, { at: at(12, 48), percent: 16 }];
+  const r = estimateRate(weekly, now, { scope: 'weekly', windowStartMs: start });
+  // 24 h ago the level was about 4 % x 23.9/44.5 = 2.1 %, so 13.9 % in a day
+  assert.ok(r > 0.5 && r < 0.65, `weekly ${r} %/h, expected ~0.58 (not the 3.6 %/h of the morning alone)`);
+  assert.ok(estimateRate(weekly, now, { scope: 'weekly' }) > 3, 'without the window start it can only extrapolate the morning');
+  const view = projectLimit({ id: 'weekly', scope: 'weekly', modelKey: null, label: 'Weekly (all models)', percent: 16, resetsAt: start + 7 * DAY, ratePctPerHour: r }, now);
+  assert.equal(view.survives, true, view.forecast);
+
+  const fable = [{ at: at(9, 28), percent: 0 }, { at: at(12, 48), percent: 13 }];
+  const f = estimateRate(fable, now, { scope: 'model', windowStartMs: start });
+  assert.ok(f > 0.45 && f < 0.6, `fable ${f} %/h, expected ~0.54`);
+
+  // A window that began inside the lookback starts at exactly 0 % then.
+  const fresh = now - 4 * HOUR;
+  assert.equal(estimateRate([{ at: fresh + HOUR, percent: 2 }, { at: now, percent: 8 }], now, { scope: 'weekly', windowStartMs: fresh }), 2, '8 % in its 4 hours');
+  // ... and too short a window is still too short
+  assert.equal(estimateRate([{ at: now - 30 * MIN, percent: 2 }, { at: now, percent: 3 }], now, { scope: 'weekly', windowStartMs: now - HOUR }), null);
+  // a full day of readings does not need it, and is not changed by it
+  const day = [{ at: now - 25 * HOUR, percent: 10 }, { at: now - 12 * HOUR, percent: 14 }, { at: now, percent: 22 }];
+  assert.equal(estimateRate(day, now, { scope: 'weekly', windowStartMs: start }), estimateRate(day, now, { scope: 'weekly' }));
+});
+
 test('projectLimit: the spec examples', () => {
   // "Fable machine projected to overheat in 2 hours"
   const fable = projectLimit(row({ percent: 80, ratePctPerHour: 10 }), NOW);

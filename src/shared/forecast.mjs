@@ -9,6 +9,9 @@ const MIN = 60_000, HOUR = 3_600_000, DAY = 86_400_000;
  */
 export const LOOKBACK_MS = Object.freeze({ session: 60 * MIN, weekly: 24 * HOUR, model: 24 * HOUR });
 
+/** How long each allowance window lasts: it began this long before its reset, at 0 %. */
+export const WINDOW_MS = Object.freeze({ session: 5 * HOUR, weekly: 7 * DAY, model: 7 * DAY });
+
 /** A forecast becomes an "approaching" warning when exhaustion is this close. */
 export const NEAR_MS = Object.freeze({ session: 45 * MIN, weekly: 12 * HOUR, model: 12 * HOUR });
 
@@ -29,12 +32,13 @@ export const MIN_SPAN_MS = Object.freeze({ session: 10 * MIN, weekly: 3 * HOUR, 
  * @param {{at:number, percent:number}[]} samples readings from the CURRENT window only
  *   (the caller drops readings from before the last reset); any order.
  * @param {number} now epoch ms
- * @param {{scope?:'session'|'weekly'|'model', lookbackMs?:number, minSpanMs?:number}} [opts]
+ * @param {{scope?:'session'|'weekly'|'model', lookbackMs?:number, minSpanMs?:number, windowStartMs?:number}} [opts]
+ *   windowStartMs: when the allowance window began (its reset minus WINDOW_MS), at 0 %
  * @returns {number|null} percent per hour (>= 0), or null when there is not enough history
  *   (the readings cover less than minSpanMs, by default MIN_SPAN_MS of the scope).
  */
 export function estimateRate(samples, now, opts = {}) {
-  if (!Array.isArray(samples) || samples.length < 2) return null;
+  if (!Array.isArray(samples) || !samples.length) return null;
   const scope = opts.scope ?? 'weekly';
   const lookback = opts.lookbackMs ?? LOOKBACK_MS[scope] ?? LOOKBACK_MS.weekly;
   const minSpan = opts.minSpanMs ?? MIN_SPAN_MS[scope] ?? MIN_SPAN_MS.weekly;
@@ -42,11 +46,25 @@ export function estimateRate(samples, now, opts = {}) {
   const pts = samples
     .filter((s) => s && Number.isFinite(s.at) && Number.isFinite(s.percent) && s.at <= now)
     .sort((a, b) => a.at - b.at);
+  if (!pts.length) return null;
   let i = pts.findIndex((p) => p.at > start);
   if (i < 0) i = pts.length;
-  const first = i > 0 ? { at: start, percent: pts[i - 1].percent } : pts[0];
   const last = pts[pts.length - 1];
-  if (!first || last === pts[i - 1] || last.at - first.at < minSpan) return null;
+  if (last === pts[i - 1]) return null;    // nothing inside the lookback
+  let first;
+  const w = opts.windowStartMs;
+  if (i > 0) {
+    first = { at: start, percent: pts[i - 1].percent };
+  } else if (Number.isFinite(w) && w < pts[0].at) {
+    // No reading from the start of the lookback (history began later, e.g. the shelter was
+    // not running). The window began at 0 % at w: inside the lookback that is the level
+    // there; before it, the level at the lookback's start lies on the line from (w, 0) to the
+    // first reading. Without this a busy first hour would be taken for the whole day.
+    first = w >= start ? { at: w, percent: 0 } : { at: start, percent: (pts[0].percent * (start - w)) / (pts[0].at - w) };
+  } else {
+    first = pts[0];
+  }
+  if (last.at - first.at < minSpan) return null;
   // Spread over the time up to now: usage that ended a while ago counts as a lower rate.
   const rate = ((last.percent - first.percent) / (now - first.at)) * HOUR;
   return Math.max(0, Math.round(rate * 1000) / 1000);

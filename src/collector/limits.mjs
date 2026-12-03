@@ -1,5 +1,5 @@
 // Keeps the latest plan-allowance reading, its staleness, and the burn rate of each row.
-import { estimateRate as defaultEstimateRate } from '../shared/forecast.mjs';
+import { WINDOW_MS, estimateRate as defaultEstimateRate } from '../shared/forecast.mjs';
 import { mapUsageReport } from './usage.mjs';
 
 /** A reading older than this many probe intervals is reported as stale. */
@@ -83,7 +83,11 @@ export class LimitsTracker {
     for (const row of this.rows) {
       let rate = null;
       try {
-        rate = this.estimateRate(this.store.window(row.id), now, { scope: row.scope });
+        // The window began at 0 % one window length before its reset: that fills in the
+        // lookback before the first stored reading (a fresh start, a gap in history).
+        const len = WINDOW_MS[row.scope];
+        const windowStartMs = row.resetsAt != null && len ? row.resetsAt - len : undefined;
+        rate = this.estimateRate(this.store.window(row.id), now, { scope: row.scope, windowStartMs });
       } catch { /* no forecast is better than no reading */ }
       row.ratePctPerHour = Number.isFinite(rate) ? rate : null;
     }
