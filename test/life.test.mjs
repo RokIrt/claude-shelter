@@ -500,3 +500,30 @@ test('belts carry items at belt speed and freeze without power (debug view)', ()
   }
   assert.ok(lifeDebug.last, 'debug hook available');
 });
+
+for (const layout of LAYOUTS) {
+  test(`two sheep graze on the meadow, clear of the hatch house and the bus (${layout})`, () => {
+    const L0 = computeLayout(layout, []);
+    const seen = [new Set(), new Set()];
+    const acts = new Set();
+    let frames = 0;
+    drive({
+      scenario: 'busy', layout, t1: 120,
+      onFrame() {
+        const { meadow, sheep } = lifeDebug.last.debug().sheep;
+        assert.ok(meadow, 'there is a meadow');
+        assert.equal(sheep.length, 2);
+        assert.ok(meadow[0] > L0.shaft.cx + 22 + 5 || meadow[1] < L0.shaft.cx - 22 - 5, `meadow ${meadow} overlaps the hatch house`);
+        sheep.forEach((s, i) => {
+          assert.ok(s.x >= meadow[0] && s.x <= meadow[1], `sheep ${i} at ${s.x} left the meadow ${meadow}`);
+          seen[i].add(Math.round(s.x)); acts.add(s.act);
+        });
+        assert.ok(Math.abs(sheep[0].x - sheep[1].x) >= 10, `the sheep overlap (${sheep[0].x}, ${sheep[1].x})`);
+        frames++;
+      },
+    });
+    assert.ok(frames > 0);
+    for (const s of seen) assert.ok(s.size > 3, 'each sheep moves about');
+    for (const a of ['graze', 'look', 'walk']) assert.ok(acts.has(a), `never saw a sheep ${a}`);
+  });
+}
