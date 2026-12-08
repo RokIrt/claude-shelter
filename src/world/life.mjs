@@ -25,6 +25,7 @@ import { drawElevatorCar, drawElevatorDoors } from '../gfx/env.mjs';
 import { createCar, resetCar, stepCar, stopY, riderCount, CAP, RIDER_DX, OUT, DOWN, UP, CROSS } from './life-car.mjs';
 import { createItems } from './life-items.mjs';
 import { createBus, groundY } from './life-bus.mjs';
+import { createSheep } from './life-sheep.mjs';
 import { daylight, isDark } from './daylight.mjs';
 
 const WALK = 36;            // px/s
@@ -98,6 +99,7 @@ export function createLife() {
   const car = createCar();
   const items = createItems();
   const bus = createBus();
+  const sheep = createSheep();     // two grazing on the meadow beside the hatch house
   const byId = new Map();          // id -> resident entity
   const list = [];                 // entities in arrival order
   const departed = new Set();      // ids that rode out but are still listed (done, lingering)
@@ -134,6 +136,7 @@ export function createLife() {
     resetCar(car, L);
     items.reset(L);
     bus.reset(L);
+    sheep.reset(L, t);
     req = new Uint8Array(L.rows.length + 1);
   }
 
@@ -602,6 +605,7 @@ export function createLife() {
         bus.update(t, dt);
         for (const r of list) if (!r.gone) move(r);
       }
+      sheep.update(t, dt);
 
       // Tidy up and build the draw order (at posts first, people on the move in front).
       let n = 0;
@@ -621,6 +625,7 @@ export function createLife() {
       const tt = c.t;
       items.draw(fb, tt);
       bus.drawBack(fb, tt, isDark(daylight(c.state.now)));
+      sheep.draw(fb, tt);
       // workstation furniture, then the residents on the floors
       for (const r of floorList) {
         if (r.wsX === r.wsX && r.tKind === 'post' && inRoom(r, r.tRoom)) {
@@ -719,6 +724,7 @@ export function createLife() {
       return {
         car: { at: car.at, y: car.y, phase: car.phase, door: car.door, riders: car.slots.filter(Boolean).map((r) => r.id) },
         bus: bus.debug(),
+        sheep: sheep.debug(),
         speech: speech.map((s) => ({ id: s.r.id, x: s.x, y: s.y, w: s.w, h: s.h, text: s.text })),
         residents: list.map((r) => ({
           id: r.id, mode: r.mode, stop: r.stop, x: r.x, y: r.y, vis: r.vis, arrived: r.arrived, leaving: r.leaving,
