@@ -242,6 +242,9 @@ export const CONTEXT_LIMIT_TOKENS = 100_000;
  *   {type:'agent_left', id:string} |
  *   {type:'agent_model_changed', id:string, from:string, to:string} |
  *   {type:'agent_asked', id:string} |
+ *   {type:'agent_started', id:string} |                       it was waiting and works again
+ *   {type:'agent_stopped', id:string} |                       it was working and now waits for the user
+ *                                                             (one that stopped to ask is agent_asked alone)
  *   {type:'agent_angrier', id:string, stage:1|2|3} |          its context grew into a higher anger stage
  *   {type:'machine_smoking', modelKey:string, stage:1|2|3} |  a machine began to smoke, or smokes more
  *   {type:'limit_warning', scope:'model'|'session'|'weekly', modelKey:string|null} |

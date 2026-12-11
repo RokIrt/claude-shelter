@@ -273,7 +273,12 @@ export function diffStates(prev, next) {
     }
     if (p.status !== 'done' && r.status === 'done') events.push({ type: 'agent_left', id: r.id });
     if (p.modelKey !== r.modelKey) events.push({ type: 'agent_model_changed', id: r.id, from: p.modelKey, to: r.modelKey });
-    if (r.question && r.question.id !== p.question?.id) events.push({ type: 'agent_asked', id: r.id });
+    // It stopped working and waits for the user, or got back to work. One that stopped to
+    // ask says so with its question, not twice.
+    const asked = !!r.question && r.question.id !== p.question?.id;
+    if (asked) events.push({ type: 'agent_asked', id: r.id });
+    if (p.status === 'working' && r.status === 'waiting' && !asked) events.push({ type: 'agent_stopped', id: r.id });
+    if (p.status === 'waiting' && r.status === 'working') events.push({ type: 'agent_started', id: r.id });
     if (r.angerStage > (p.angerStage ?? 0)) events.push({ type: 'agent_angrier', id: r.id, stage: r.angerStage });
   }
   for (const p of was.values()) {

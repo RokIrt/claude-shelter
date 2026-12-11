@@ -118,7 +118,7 @@ You can switch between your live data and the demo scenarios from the **Controls
 
 **Terminal view:** with the shelter running, open a second terminal and run `npm run tui`. Or try it without a server: `node bin/shelter-tui.mjs --sim tour`.
 
-Sound effects are off by default; turn them on with the **Sound** button.
+Sound is off by default; turn it on with the **Sound** button. There is no background noise: you only hear events, such as an agent arriving, getting to work, stopping to wait for you, asking a question or losing its temper, a machine starting to smoke, and a limit being reached or reset.
 
 ## Answer agents' questions in the shelter
 
@@ -149,7 +149,7 @@ Copy `shelter.config.example.json` to `shelter.config.json` to change:
 - **Collector** (`src/collector`): watches Claude Code's local session files, transcripts and subagent records, counts tokens per agent and model, notes how big each agent's context is (what its latest request was sent), and reads your plan's usage limits with `claude -p /usage`. Usage history is kept in `.data/` to work out burn rates.
 - **Forecasts** (`src/shared`): a burn rate from recent readings projects when each limit runs out and whether it lasts until the reset. The same code turns the raw facts into the shelter's state (heat, smoke, fires, power, tempers) and events (arrivals, resets).
 - **Shelter** (`src/world`, `src/gfx`): everything is drawn pixel by pixel into a small 64-colour framebuffer with a few lighting modes (normal, amber, emergency red, dark), then scaled up in the browser. All the art is drawn in code; there are no image files.
-- **Browser app** (`public/app`): the page, the panels and a small synthesizer for the sound effects.
+- **Browser app** (`public/app`): the page, the panels and a small synthesizer for the event sounds.
 - **Terminal view** (`src/tui`): the same state rendered as text.
 
 No build step and no npm packages: plain JavaScript modules that run in Node and the browser.

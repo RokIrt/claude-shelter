@@ -507,6 +507,25 @@ test('diffStates: the tour fires each warning, limit and reset exactly once', ()
   }
 });
 
+test('diffStates: an agent that gets to work or stops to wait is an event; stopping to ask is the question alone', () => {
+  const agent = (o) => ({ id: 'a', sessionId: 'a', parentId: null, kind: 'main', name: 'a', model: 'claude-sonnet-5-5', modelKey: 'sonnet', status: 'working', activity: 'code', startedAt: NOW - HOUR, lastActiveAt: NOW, ...o });
+  const stateOf = (...agents) => derive({ v: 1, at: NOW, source: 'live', limits: { at: NOW, stale: false, rows: [] }, models: [], agents }, { now: NOW });
+  const working = stateOf(agent({})), waiting = stateOf(agent({ status: 'waiting', activity: 'idle' }));
+  const turns = (from, to) => diffStates(from, to).filter((e) => /^agent_(started|stopped|asked|left|arrived)$/.test(e.type));
+  assert.deepEqual(turns(working, waiting), [{ type: 'agent_stopped', id: 'a' }]);
+  assert.deepEqual(turns(waiting, working), [{ type: 'agent_started', id: 'a' }]);
+  assert.deepEqual(turns(working, working), []);
+  assert.deepEqual(turns(waiting, waiting), []);
+  const question = { id: 'toolu_q', at: NOW, items: [{ header: 'Go', question: 'Go on?', multiSelect: false, options: [{ label: 'Yes', description: null }] }] };
+  const asking = stateOf(agent({ status: 'waiting', activity: 'idle', question }));
+  assert.deepEqual(turns(working, asking), [{ type: 'agent_asked', id: 'a' }], 'it stopped to ask: one event, not two');
+  assert.deepEqual(turns(asking, working), [{ type: 'agent_started', id: 'a' }], 'answered: back to work');
+  // arriving and leaving have their own events: a newcomer does not also "start", a finished one does not "stop"
+  assert.deepEqual(turns(null, working), [{ type: 'agent_arrived', id: 'a' }]);
+  assert.deepEqual(turns(stateOf(), working), [{ type: 'agent_arrived', id: 'a' }]);
+  assert.deepEqual(turns(working, stateOf(agent({ status: 'done', finishedAt: NOW }))), [{ type: 'agent_left', id: 'a' }]);
+});
+
 test('diffStates: arrivals, departures and model changes', () => {
   const a = derive(scenarioSnapshot('calm', 1, NOW));
   const first = diffStates(null, a);
