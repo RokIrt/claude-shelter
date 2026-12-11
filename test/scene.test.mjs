@@ -13,7 +13,7 @@ import { derive, diffStates } from '../src/shared/derive.mjs';
 import { modelDef, zeroRate, zeroTokens } from '../src/shared/models.mjs';
 import { smokeStage } from '../src/shared/forecast.mjs';
 import { C } from '../src/gfx/palette.mjs';
-import { M_PLATE } from '../src/world/scene-layout.mjs';
+import { M_PLATE, R_PLATE } from '../src/world/scene-layout.mjs';
 import { plateH } from '../src/world/scene-fx.mjs';
 
 const EPOCH = 1_794_790_000_000;
@@ -216,6 +216,32 @@ test('a machine projected to run out smokes more with every stage, and its gauge
       assert.equal(smokeStage(smoking.state.machines.find((m) => m.modelKey === 'fable').smoke), seen.length);
     }
     assert.ok(seen[0] > 60, `${layout}: the first wisp is there to see (${seen})`);
+    assert.ok(seen[1] > seen[0] * 1.5 && seen[2] > seen[1] * 1.5, `${layout}: each stage smokes clearly more (${seen})`);
+  }
+});
+
+test('a session projected to run out smokes from the central reactor, more with every stage', () => {
+  const SMOKE = new Set([C.SMOKE_D, C.SMOKE, C.SMOKE_L]);
+  const smokePx = (fb, r) => { let n = 0; for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) if (SMOKE.has(fb.get(x, y) & 63)) n++; return n; };
+  for (const layout of LAYOUTS) {
+    const smoking = runner('session-warn', layout), calm = runner('calm', layout);
+    const seen = [];
+    for (const at of [5, 20, 34]) {
+      let n = 0, base = 0, onPlate = 0, elsewhere = 0;
+      for (let i = 0; i < 12; i++) {
+        smoking.step(at + i * 0.11); calm.step(at + i * 0.11);
+        const L = computeLayout(layout, smoking.state.machines.map((m) => m.modelKey));
+        const fb = smoking.render(), ref = calm.render();
+        n += smokePx(fb, L.reactor); base += smokePx(ref, L.reactor);
+        onPlate += smokePx(fb, { x: L.reactor.x + R_PLATE.x, y: L.reactor.y + R_PLATE.y, w: R_PLATE.w, h: plateH(R_PLATE.lines) });
+        for (const rm of L.rooms) if (rm.kind === 'machine') elsewhere += smokePx(fb, rm) - smokePx(ref, rm);
+      }
+      assert.equal(onPlate, 0, `${layout}@${at}: smoke over the reactor's gauge plate`);
+      assert.equal(elsewhere, 0, `${layout}@${at}: no model machine smokes for the session`);
+      seen.push(n - base);
+      assert.equal(smokeStage(smoking.state.reactor.smoke), seen.length);
+    }
+    assert.ok(seen[0] > 100, `${layout}: the first smoke is there to see (${seen})`);
     assert.ok(seen[1] > seen[0] * 1.5 && seen[2] > seen[1] * 1.5, `${layout}: each stage smokes clearly more (${seen})`);
   }
 });

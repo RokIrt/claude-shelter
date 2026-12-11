@@ -365,6 +365,55 @@ export function createScene() {
     drawSmoke(fb, sx, sy, stage === 1 ? Math.min(full, 15) : full, t, stage === 1 ? 0.7 + 0.3 * u : 1, seed + 17);
   }
 
+  /**
+   * Smoke of the central reactor when a shared allowance (the session, or the week) is
+   * projected to be used up before its reset (state.reactor.smoke). The same three stages
+   * as a machine: a wisp from the head of the vessel and a thin leak at a pylon; steady
+   * columns with smoke starting to pool under the hall ceiling; then billowing from all
+   * three, the pool spreading along the ceiling, and sparks. Nothing rises up the shaft:
+   * that is for the meltdown. The pool stops short of the gauge plate.
+   */
+  function reactorSmoke(fb, L, S, smoke, t) {
+    const H = L.reactor, RA = REACTOR_ANCHORS;
+    const stage = smokeStage(smoke);
+    const u = stage >= 3 ? clamp01((smoke - SMOKE_BILLOW) / (1 - SMOKE_BILLOW))
+      : stage === 2 ? clamp01((smoke - SMOKE_COLUMN) / (SMOKE_BILLOW - SMOKE_COLUMN))
+      : clamp01((smoke - 0.15) / (SMOKE_COLUMN - 0.15));
+    const column = (i, part, I, dt) => {
+      const p = RA.smoke[i] ?? RA.smoke[0];
+      const px = S.hcx + p[0], py = S.hFloor + p[1];
+      drawSmoke(fb, px, py, Math.round(Math.min(34, py - H.y + 6) * part), t + dt, I, 300 + i * 7);
+    };
+    fb.setClip(H.x, H.y, H.w, H.h);
+    if (stage >= 2) {
+      const billow = stage >= 3;
+      const want = billow ? 44 + 60 * u : 14 + 22 * u;
+      const density = billow ? 0.8 + 0.2 * u : 0.6 + 0.15 * u;
+      const T = Math.floor(t * 12) / 12;
+      const top = H.y + G.CEIL_T + 4;
+      const plateL = S.rPlate.x < S.hcx;                   // the gauge plate hangs on the left
+      for (let side = -1; side <= 1; side += 2) {
+        const wall = side < 0 ? S.hcx - H.x - G.WALL_T - 8 : H.x + H.w - G.WALL_T - 8 - S.hcx;
+        const clear = side < 0 === plateL ? Math.abs(S.hcx - (plateL ? S.rPlate.x + S.rPlate.w : S.rPlate.x)) - 12 : wall;
+        const reach = Math.min(want, wall, clear);
+        if (reach < 8) continue;
+        const n = Math.max(3, Math.round(reach / 7));
+        for (let i = 0; i < n; i++) {
+          const p = (T / (2.6 + reach / 34) + i / n + hash(i, side + 2, 361) * 0.08) % 1;
+          const x = Math.round(S.hcx + side * (4 + p * reach));
+          const y = top + Math.round(Math.sin(p * 9 + i * 1.3) * 1.5 + p * 2);
+          smokePuff(fb, x, y, 3 + (billow ? 3.5 : 2) * Math.min(1, p * 2) + hash(i, side, 362) * 1.5, density * (1 - p * p));
+        }
+      }
+      column(2, 1, billow ? 1 : 0.7 + 0.3 * u, 0.37);
+      if (billow) drawSparks(fb, S.hcx + RA.fire[1][0], S.hFloor + RA.fire[1][1], t, 0.3 + 0.4 * u, 329);
+    }
+    if (stage === 1) column(1, 0.7 + 0.3 * u, 0.6 + 0.3 * u, 0.71);
+    else column(1, 1, stage === 2 ? 0.9 + 0.1 * u : 1, 0.71);
+    column(0, 1, stage === 1 ? 0.75 + 0.25 * u : 1, 0);
+    fb.clearClip();
+  }
+
   // =====================================================================================
   return {
     /** @param {import('./world.mjs').Ctx} c */
@@ -692,6 +741,9 @@ export function createScene() {
         });
         fb.clearClip();
       }
+
+      // a shared allowance projected to run out: the reactor smokes (a meltdown has its own)
+      if (!wq && rs !== 'meltdown' && s.reactor.smoke > 0) reactorSmoke(fb, L, S, s.reactor.smoke, t);
 
       // -- warning beacons: reactor lamps and shelter-wide room beacons ---------------
       let bMode = 'off', bRate = 0;

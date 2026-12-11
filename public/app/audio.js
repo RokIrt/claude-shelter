@@ -231,6 +231,10 @@ export function createAudio() {
       case 'agent_asked': return shot('ask', 1, 1.6, 0, (t) => { ding(t, 1); ding(t + 0.14, 1.26); });   // "ding-ding?": a question for you
       case 'agent_angrier': return shot('angry', 0.7, 0.8, 0.4, (t) => grumble(t, e.stage));
       case 'machine_smoking': return shot(`smoke:${e.modelKey ?? ''}`, 1.5, 1.2, 0, (t) => hiss(t, e.stage));
+      case 'reactor_smoking': return shot('smoke:reactor', 1.5, 1.4, 0, (t) => {   // the same hiss over a deep groan
+        hiss(t, e.stage);
+        blip(t, { f0: 72, f1: 46, sweep: 0.6, peak: 0.14, a: 0.03, d: 0.8 });
+      });
       case 'limit_warning': return shot(`warn:${scope}:${e.modelKey ?? ''}`, 1, 0.4, 0, chirp);
       case 'limit_reached':
         if (scope === 'weekly') return shot('reach:weekly', 2, 3.2, 0, explosion);

@@ -219,7 +219,11 @@ export const CONTEXT_LIMIT_TOKENS = 100_000;
  * @property {MachineState[]} machines
  * @property {{limit:LimitView|null, status:'ok'|'warn'|'tripped'}} switchboard   the session limit
  * @property {{limit:LimitView|null, heat:number, status:'ok'|'hot'|'critical'|'meltdown',
- *             speed:number}} reactor                                             the weekly limit
+ *             smoke:number, smokeFrom:'session'|'weekly'|null,
+ *             speed:number}} reactor                                             the weekly limit.
+ *   smoke 0..1 (stages: forecast.smokeStage): a shared allowance is projected to be used up before
+ *   its reset. The session has no machine of its own, so it smokes from the reactor, like the
+ *   week does; smokeFrom names the one that smokes more (null without smoke).
  * @property {{present:boolean, running:boolean, utilization:number|null, usedCredits:number|null,
  *             monthlyLimit:number|null, currency:string|null}} generator         extra usage credits.
  *   utilization is a 0..1 FRACTION here (Limits.extra.utilization is 0..100 percent).
@@ -247,6 +251,7 @@ export const CONTEXT_LIMIT_TOKENS = 100_000;
  *                                                             (one that stopped to ask is agent_asked alone)
  *   {type:'agent_angrier', id:string, stage:1|2|3} |          its context grew into a higher anger stage
  *   {type:'machine_smoking', modelKey:string, stage:1|2|3} |  a machine began to smoke, or smokes more
+ *   {type:'reactor_smoking', scope:'session'|'weekly', stage:1|2|3} |  so did the central reactor
  *   {type:'limit_warning', scope:'model'|'session'|'weekly', modelKey:string|null} |
  *   {type:'limit_reached', scope:'model'|'session'|'weekly', modelKey:string|null} |
  *   {type:'limit_reset', scope:'model'|'session'|'weekly', modelKey:string|null} |

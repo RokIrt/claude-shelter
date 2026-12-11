@@ -10,7 +10,7 @@
 // alert) and switches detail on in order of importance for as long as the result still
 // fits the height. Widths are handled per row by trying wordings from long to short.
 import { C, LIGHT } from '../gfx/palette.mjs';
-import { formatCountdown, formatTokens, heatOf, smokeStage } from '../shared/forecast.mjs';
+import { formatCountdown, formatTokens, heatOf, smokeOf, smokeStage } from '../shared/forecast.mjs';
 import { SCENARIO_INFO } from '../shared/scenarios.mjs';
 import { stripAnsi, visibleWidth, clean, sp, rowWidth, clip, fitRow, cut, cell, wrap, underlay, relight, emit } from './ansi.mjs';
 
@@ -545,6 +545,9 @@ function machineGlyph(ctx, m, accent) {
   }
 }
 
+/** The word for an allowance projected to run out before its reset while all still looks fine. */
+const smokeWord = (stage) => ({ long: 'SMOKE', short: 'SMK', fg: stage >= 3 ? K.hot : K.warn });
+
 const MACHINE_WORD = {
   fire: { long: 'FIRE', fg: K.bad },
   hot: { long: 'HOT', fg: K.hot },
@@ -558,7 +561,7 @@ function machineRow(ctx, g, m) {
   let word = MACHINE_WORD[m.status] ?? null;
   // Projected to run out before its reset: it smokes, even while it otherwise runs fine.
   const smoke = smokeStage(m.smoke);
-  if (!word && smoke > 0) word = { long: 'SMOKE', short: 'SMK', fg: smoke >= 3 ? K.hot : K.warn };
+  if (!word && smoke > 0) word = smokeWord(smoke);
   // Without colour the status has to be spelled out even when nothing is wrong.
   if (!word && !ctx.color) word = { long: m.status === 'running' ? 'run ' : 'idle', plain: true };
   let tails = limitTails(ctx, v, word);
@@ -598,7 +601,10 @@ function sessionRow(ctx, g) {
     word = { long: 'STRAIN', fg: K.warn };
   } else {
     glyph = [sp('╞═╡', v ? K.ok : K.faint)];
-    if (!ctx.color && v) word = { long: 'ok  ', plain: true };
+    // projected to trip before its reset: the central reactor smokes for it
+    const smoke = smokeStage(smokeOf(v));
+    if (smoke > 0) word = smokeWord(smoke);
+    else if (!ctx.color && v) word = { long: 'ok  ', plain: true };
   }
   return {
     c: gaugeRow(ctx, g, {
@@ -626,7 +632,9 @@ function weeklyRow(ctx, g) {
     word = { long: 'HOT', fg: K.hot };
   } else {
     glyph = [sp(`(${'░▒▓▒'[Math.floor(f / 2) % 4]})`, v ? K.info : K.faint)];
-    if (!ctx.color && v) word = { long: 'ok  ', plain: true };
+    const smoke = smokeStage(smokeOf(v));
+    if (smoke > 0) word = smokeWord(smoke);
+    else if (!ctx.color && v) word = { long: 'ok  ', plain: true };
   }
   return {
     c: gaugeRow(ctx, g, {

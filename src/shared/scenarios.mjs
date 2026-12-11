@@ -42,6 +42,11 @@ const SCRIPTS = {
     loop: 60,
     tracks: { ...CALM, fable: track([[0, 91], [10, 100], [60, 100]], { remain: 2.6 * DAY, rate: 14 }) },
   },
+  'session-warn': {
+    loop: 60,
+    // The burn rate climbs in steps: projected to run out in 2 hours, then 1 hour, then minutes.
+    tracks: { ...CALM, session: track([[0, 35], [30, 88], [60, 88]], { remain: 2.2 * HOUR, rate: [[0, 32], [10, 50], [16, 60], [24, 80], [30, 90]] }) },
+  },
   'session-cap': {
     loop: 60,
     tracks: { ...CALM, session: track([[0, 84], [12, 100], [60, 100]], { remain: 1.3 * HOUR, rate: 40 }) },
@@ -98,6 +103,7 @@ export const SCENARIO_INFO = Object.freeze({
   busy: { label: 'Rush hour', blurb: 'Many parallel subagents and an extra model.' },
   'model-warn': { label: 'Machine smoking', blurb: 'One model is projected to run out before its reset: it smokes more and more, then overheats.' },
   'model-cap': { label: 'Machine fire', blurb: 'One model reaches its limit; the others keep working.' },
+  'session-warn': { label: 'Session running out', blurb: 'The session limit is projected to run out before its reset: the central reactor smokes more and more.' },
   'session-cap': { label: 'Power trip', blurb: 'The session limit trips the switchboard.' },
   'weekly-warn': { label: 'Reactor running hot', blurb: 'The weekly limit is approaching.' },
   'weekly-cap': { label: 'Reactor meltdown', blurb: 'The weekly limit is reached: emergency power.' },

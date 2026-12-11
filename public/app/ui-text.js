@@ -1,9 +1,9 @@
 // Wording for the HUD: turns LimitViews and statuses into short, concrete labels.
-import { formatCountdown, formatDuration, formatTokens, smokeStage } from '/src/shared/forecast.mjs';
+import { formatCountdown, formatDuration, formatTokens, smokeStage, smokeOf } from '/src/shared/forecast.mjs';
 import { ANGER_WORD } from '/src/shared/context.mjs';
 import { CONTEXT_LIMIT_TOKENS } from '/src/shared/contract.mjs';
 
-export { formatCountdown, formatDuration, formatTokens, smokeStage };
+export { formatCountdown, formatDuration, formatTokens, smokeStage, smokeOf };
 
 export const pct = (v) => (Number.isFinite(v) ? `${Math.round(v)}%` : '--');
 
@@ -99,12 +99,15 @@ export function burnText(limit, whatIf) {
 
 export const perMin = (n) => `${formatTokens(n)}/min`;
 
-/** A machine's smoke in words, by stage (forecast.smokeStage); null when it does not smoke. */
-export function smokeText(smoke) {
+/**
+ * Smoke in words, by stage (forecast.smokeStage); null when there is none.
+ * @param {string} [what] whose allowance it is about: 'its allowance', 'the session allowance'
+ */
+export function smokeText(smoke, what = 'its allowance') {
   return [null,
-    'A wisp: its allowance is projected to run out before the reset',
-    'Smoking: its allowance will run out well before the reset',
-    'Billowing: its allowance is about to run out',
+    `A wisp: ${what} is projected to run out before the reset`,
+    `Smoking: ${what} will run out well before the reset`,
+    `Billowing: ${what} is about to run out`,
   ][smokeStage(smoke)];
 }
 

@@ -291,6 +291,47 @@ test('derive: a machine smokes with its forecast, only while it is powered, and 
   assert.deepEqual(first, [{ type: 'machine_smoking', modelKey: 'fable', stage: 1 }], 'the tour shows the first wisp');
 });
 
+test('derive: a session or a week projected to run out smokes from the central reactor, a model from its own machine', () => {
+  const at = (name, t, whatIf = 1) => derive(scenarioSnapshot(name, t, NOW + t * 1000), { now: NOW + t * 1000, whatIf });
+  assert.deepEqual([at('calm', 20).reactor.smoke, at('calm', 20).reactor.smokeFrom], [0, null]);
+  // the session: no machine of its own, so the central reactor smokes, and no model machine does
+  assert.deepEqual([5, 20, 34].map((t) => smokeStage(at('session-warn', t).reactor.smoke)), [1, 2, 3]);
+  const s = at('session-warn', 20);
+  assert.equal(s.reactor.smokeFrom, 'session');
+  assert.equal(s.reactor.status, 'ok', 'the week itself is fine');
+  assert.ok(s.machines.every((m) => m.smoke === 0), 'machines without a limit of their own do not smoke for the session');
+  // a model with its own limit smokes at its machine, not at the reactor
+  const m = at('model-warn', 26);
+  assert.deepEqual([m.reactor.smoke, m.machines.find((x) => x.modelKey === 'fable').smoke > 0], [0, true]);
+  // the week is the reactor's own allowance: it smokes for that too, and the worse of the two is named
+  const snap = scenarioSnapshot('session-warn', 5, NOW);
+  Object.assign(snap.limits.rows.find((r) => r.id === 'weekly'), { percent: 60, ratePctPerHour: 1 });   // 40 hours left of 77
+  assert.equal(derive(snap, { now: NOW }).reactor.smokeFrom, 'session');
+  Object.assign(snap.limits.rows.find((r) => r.id === 'weekly'), { percent: 90, ratePctPerHour: 4 });   // 2.5 hours left
+  const week = derive(snap, { now: NOW }).reactor;
+  assert.deepEqual([week.smokeFrom, smokeStage(week.smoke)], ['weekly', 3]);
+  Object.assign(snap.limits.rows.find((r) => r.id === 'session'), { percent: 10, ratePctPerHour: 1 });
+  assert.equal(derive(snap, { now: NOW }).reactor.smokeFrom, 'weekly', 'the week alone');
+  // used up is not smoke: the switchboard has tripped, the reactor has melted down
+  assert.equal(at('session-cap', 30).reactor.smoke, 0);
+  assert.equal(at('weekly-cap', 30).reactor.smoke, 0);
+  // the what-if preview reaches it too
+  assert.ok(at('calm', 20, 5).reactor.smoke > 0);
+
+  const events = [];
+  let prev = null;
+  for (let t = 0; t < 40; t += 0.25) {
+    const next = at('session-warn', t);
+    for (const e of diffStates(prev, next)) if (/smoking/.test(e.type)) events.push(e);
+    prev = next;
+  }
+  assert.deepEqual(events, [
+    { type: 'reactor_smoking', scope: 'session', stage: 2 },
+    { type: 'reactor_smoking', scope: 'session', stage: 3 },
+  ], 'it already smoked a little at the start; each thicker stage is news once');
+  assert.ok(diffStates(at('tour', 43.75), at('tour', 44.25)).some((e) => e.type === 'reactor_smoking' && e.scope === 'session' && e.stage === 1), 'the tour shows it before the power trip');
+});
+
 // ───────────────────────────── context and temper ─────────────────────────────
 
 test('context: the limit is 100k, and the temper rises at 80 %, 92 % and once it is exceeded', () => {

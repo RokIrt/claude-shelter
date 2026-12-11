@@ -782,8 +782,14 @@ export function createUI({ root, actions }) {
 
   function reactorView(s) {
     const R = s.reactor, L = R.limit;
-    const [chip, tone] = REACTOR_STATUS[R.status] ?? [R.status, undefined];
+    let [chip, tone] = REACTOR_STATUS[R.status] ?? [R.status, undefined];
     const rows = [row('status', 'Reactor', chip, tone)];
+    // The session has no machine of its own: like the week, it smokes from here.
+    const smoke = T.smokeText(R.smoke, R.smokeFrom === 'session' ? 'the session allowance' : 'the weekly allowance');
+    if (smoke) {
+      rows.push(row('smoke', 'Smoke', smoke, T.STAGE_TONE[T.smokeStage(R.smoke)]));
+      if (R.status === 'ok') { chip = 'Smoking'; tone = 'warn'; }
+    }
     if (L && s.telemetry.known) rows.push(...limitRows(L, s), row('heat', 'Heat', `${Math.round(R.heat * 100)}%`, toneOf(L)));
     else rows.push(...noDataRows(s, 'weekly allowance'));
     rows.push(
@@ -804,6 +810,8 @@ export function createUI({ root, actions }) {
     const L = s.switchboard.limit;
     const [chip, long, tone] = SWITCH_STATUS[s.switchboard.status] ?? [s.switchboard.status, s.switchboard.status, undefined];
     const rows = [row('status', 'Switchboard', long, tone)];
+    const smoke = T.smokeText(T.smokeOf(L), 'this allowance');
+    if (smoke) rows.push(row('smoke', 'Reactor smoke', smoke, T.STAGE_TONE[T.smokeStage(T.smokeOf(L))]));
     if (L && s.telemetry.known) rows.push(...limitRows(L, s));
     else rows.push(...noDataRows(s, 'session allowance'));
     const note = L?.level === 'exhausted' ? 'Session allowance used up: pit stop. Machines wait for the session reset.' : null;

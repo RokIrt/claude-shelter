@@ -133,6 +133,10 @@ test('a smoking machine and agents in a temper are marked', () => {
   assert.match(view('model-warn', 26), /Fable .*HOT/, 'once it runs hot, that is the word');
   assert.doesNotMatch(view('model-warn', 26), /SMOKE/);
   assert.doesNotMatch(view('calm', 4), /SMOKE/);
+  // the session is projected to run out: its row says so, until the switchboard strains
+  assert.match(view('session-warn', 5), /Session .*44% SMOKE/);
+  assert.match(view('session-warn', 34), /Session .*88% STRAIN/);
+  assert.doesNotMatch(view('session-warn', 34), /SMOKE/);
   const tempers = view('context', 66, 100, 44);
   assert.match(tempers, /@# shelter-dev/, 'the raging foreman carries the mark at its machine');
   assert.match(tempers, /shelter-dev is raging: its context is over the limit \(119k of 100k tokens\)/);

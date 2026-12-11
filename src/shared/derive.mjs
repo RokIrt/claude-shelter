@@ -186,6 +186,10 @@ export function derive(snap, opts = {}) {
     for (const k of Object.keys(tokens)) tokens[k] += m.tokens?.[k] ?? 0;
   }
   const workingTotal = agents.filter((a) => a.status === 'working').length;
+  // The shared allowances have no machine of their own to smoke from: when the session (or
+  // the week) is projected to be used up before its reset, the central reactor smokes.
+  const sessionSmoke = smokeOf(session), weeklySmoke = smokeOf(weekly);
+  const reactorSmoke = Math.max(sessionSmoke, weeklySmoke);
 
   const state = {
     now, source: snap.source ?? 'live', scenario: snap.scenario ?? null, whatIf,
@@ -198,6 +202,8 @@ export function derive(snap, opts = {}) {
       limit: weekly,
       heat: heatOf(weekly),
       status: weekly?.level === 'exhausted' ? 'meltdown' : weekly?.level === 'critical' ? 'critical' : weekly?.level === 'warn' ? 'hot' : 'ok',
+      smoke: reactorSmoke,
+      smokeFrom: reactorSmoke > 0 ? (sessionSmoke >= weeklySmoke ? 'session' : 'weekly') : null,
       speed: mainsDown && power === 'emergency' ? 0 : Math.max(0.2, speedOf(rate, workingTotal)),
     },
     generator, power, residents,
@@ -309,6 +315,8 @@ export function diffStates(prev, next) {
     const stage = smokeStage(m.smoke);
     if (stage > (smoked.get(m.modelKey) ?? Infinity)) events.push({ type: 'machine_smoking', modelKey: m.modelKey, stage });
   }
+  const reactorStage = smokeStage(next.reactor.smoke);
+  if (reactorStage > smokeStage(prev.reactor.smoke)) events.push({ type: 'reactor_smoking', scope: next.reactor.smokeFrom, stage: reactorStage });
   if (next.generator.running && !prev.generator.running) events.push({ type: 'generator_started' });
   if (!next.generator.running && prev.generator.running) events.push({ type: 'generator_stopped' });
   return events;
