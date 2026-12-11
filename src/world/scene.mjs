@@ -16,7 +16,7 @@ import { daylight } from './daylight.mjs';
 import { drawMachine, MACHINE_ANCHORS } from '../gfx/machines.mjs';
 import { drawReactor, REACTOR_ANCHORS, drawSwitchboard, drawGenerator } from '../gfx/power.mjs';
 import { drawFire, drawSmoke, drawSparks, drawSteam, drawBeacon, drawPulse, drawGlow } from '../gfx/fx.mjs';
-import { formatCountdown, formatDuration } from '../shared/forecast.mjs';
+import { formatCountdown, formatDuration, smokeStage, SMOKE_COLUMN, SMOKE_BILLOW } from '../shared/forecast.mjs';
 import { beltSpeed } from './layout.mjs';
 import { buildSceneLayout, pointOn } from './scene-layout.mjs';
 import { LEVEL_COL, drawPlate, drawPlateRow, drawSign, drawBurst, drawWeld, drawSteamCloud, drawHaloRing, smokePuff } from './scene-fx.mjs';
@@ -315,6 +315,56 @@ export function createScene() {
     fb.clearClip();
   }
 
+  /**
+   * Smoke of a machine whose allowance is projected to be used up before its reset (m.smoke).
+   * It escalates in three stages. 1: a wisp from the top and a thin leak at the side.
+   * 2: both are steady columns, and smoke starts to pool under the ceiling. 3: it billows
+   * from a third place too, the pool spreads across the room, and sparks fly now and then.
+   * The side sources are the machine's arc points: there is more height above them than
+   * above its top. The pool stops short of the gauge plate, which has to stay readable.
+   */
+  function machineSmoke(fb, sp, a, m, t, seed) {
+    const rm = sp.rm, cx = sp.cx, fy = rm.floorY;
+    const sx = cx + a.smoke[0], sy = fy + a.smoke[1];
+    const full = Math.max(10, sy - rm.y + 8);
+    const stage = smokeStage(m.smoke);
+    // 0..1 through the current stage
+    const u = stage >= 3 ? clamp01((m.smoke - SMOKE_BILLOW) / (1 - SMOKE_BILLOW))
+      : stage === 2 ? clamp01((m.smoke - SMOKE_COLUMN) / (SMOKE_BILLOW - SMOKE_COLUMN))
+      : clamp01((m.smoke - 0.15) / (SMOKE_COLUMN - 0.15));
+    /** A column from arc point i, up to the ceiling (but no taller than 30: the puffs grow with it). */
+    const leak = (i, part, I, dt) => {
+      const p = a.sparks[i] ?? a.sparks[0];
+      const px = cx + p[0], py = fy + p[1];
+      drawSmoke(fb, px, py, Math.round(Math.min(30, py - rm.y + 6) * part), t + dt, I, seed + 19 + i * 4);
+    };
+    if (stage >= 2) {
+      const billow = stage >= 3;
+      const want = billow ? 26 + 34 * u : 9 + 15 * u;
+      const density = billow ? 0.8 + 0.2 * u : 0.6 + 0.15 * u;
+      const T = Math.floor(t * 12) / 12;
+      const top = rm.y + G.CEIL_T + 3;
+      for (let side = -1; side <= 1; side += 2) {
+        const reach = Math.min(want, side < 0 ? sx - rm.x - G.WALL_T - 6 : sp.plate.x - sx - 12);
+        if (reach < 6) continue;
+        const n = Math.max(3, Math.round(reach / 6));
+        for (let i = 0; i < n; i++) {
+          const p = (T / (2.4 + reach / 30) + i / n + hash(i, side + 2, seed + 61) * 0.08) % 1;
+          const x = Math.round(sx + side * (3 + p * reach));
+          const y = top + Math.round(Math.sin(p * 9 + i * 1.3) * 1.5 + p * 2);
+          smokePuff(fb, x, y, 2.5 + (billow ? 3 : 1.5) * Math.min(1, p * 2) + hash(i, side, seed + 62) * 1.5, density * (1 - p * p));
+        }
+      }
+      if (billow) {
+        leak(1, 1, 0.7 + 0.3 * u, 0.37);
+        drawSparks(fb, cx + a.sparks[0][0], fy + a.sparks[0][1], t, 0.3 + 0.4 * u, seed + 29);
+      }
+    }
+    if (stage === 1) leak(0, 0.55 + 0.25 * u, 0.45 + 0.25 * u, 0.71);
+    else leak(0, 1, stage === 2 ? 0.75 + 0.25 * u : 1, 0.71);
+    drawSmoke(fb, sx, sy, stage === 1 ? Math.min(full, 15) : full, t, stage === 1 ? 0.7 + 0.3 * u : 1, seed + 17);
+  }
+
   // =====================================================================================
   return {
     /** @param {import('./world.mjs').Ctx} c */
@@ -548,6 +598,8 @@ export function createScene() {
           drawSteam(fb, sx - 12, sy, 12 + Math.round(10 * urg), t, 0.4 + 0.6 * urg, seed);
           drawSteam(fb, sx + 14, sy + 2, 10 + Math.round(8 * urg), t, 0.3 + 0.6 * urg, seed + 4);
         }
+        // projected to run out before its reset: it smokes (on top of any steam)
+        if (!q && m.smoke > 0 && !override(m, t)) machineSmoke(fb, sp, a, m, t, seed);
         fb.clearClip();
       }
 

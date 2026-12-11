@@ -63,6 +63,12 @@ export class TranscriptStats {
 
   reset() {
     this.tokens = zeroTokens();
+    /**
+     * Tokens in the context window as of the latest request: what the model was sent then
+     * (input + cache read + cache write). null until a reply reports its usage. It falls
+     * again when the conversation is compacted or cleared.
+     */
+    this.context = null;
     /** message.id -> its usage as last seen; one API message is written as several lines */
     this.byId = new Map();
     this.recent = [];             // usage records that may still be inside the rate window
@@ -140,6 +146,10 @@ export class TranscriptStats {
         this.tokens[k] += next[k] - rec[k];
         rec[k] = next[k];
       }
+      // The newest reply's prompt is the context as it stands (a line without numbers,
+      // such as an error stub, says nothing about it).
+      const sent = next.input + next.cacheRead + next.cacheWrite;
+      if (sent > 0) this.context = sent;
     }
 
     for (const block of Array.isArray(msg.content) ? msg.content : []) {

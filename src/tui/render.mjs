@@ -10,7 +10,7 @@
 // alert) and switches detail on in order of importance for as long as the result still
 // fits the height. Widths are handled per row by trying wordings from long to short.
 import { C, LIGHT } from '../gfx/palette.mjs';
-import { formatCountdown, formatTokens, heatOf } from '../shared/forecast.mjs';
+import { formatCountdown, formatTokens, heatOf, smokeStage } from '../shared/forecast.mjs';
 import { SCENARIO_INFO } from '../shared/scenarios.mjs';
 import { stripAnsi, visibleWidth, clean, sp, rowWidth, clip, fitRow, cut, cell, wrap, underlay, relight, emit } from './ansi.mjs';
 
@@ -556,6 +556,9 @@ function machineRow(ctx, g, m) {
   const accent = ctx.accentOf(m.modelKey);
   const v = m.limit ?? null;
   let word = MACHINE_WORD[m.status] ?? null;
+  // Projected to run out before its reset: it smokes, even while it otherwise runs fine.
+  const smoke = smokeStage(m.smoke);
+  if (!word && smoke > 0) word = { long: 'SMOKE', short: 'SMK', fg: smoke >= 3 ? K.hot : K.warn };
   // Without colour the status has to be spelled out even when nothing is wrong.
   if (!word && !ctx.color) word = { long: m.status === 'running' ? 'run ' : 'idle', plain: true };
   let tails = limitTails(ctx, v, word);
@@ -703,11 +706,15 @@ function activityOf(ctx, r) {
   return sp(ACTIVITY[r.activity] ?? (clean(r.activity) || 'working'));
 }
 
-/** A resident glyph for the one-row crew view: '!' when blocked, 'z' when asleep. */
+/** The mark of a resident in a temper (its context is too full): '#', redder with each stage. */
+const angerMark = (r) => sp('#', r.angerStage >= 3 ? K.bad : r.angerStage === 2 ? K.hot : K.warn, { b: true, em: r.angerStage >= 3 });
+
+/** A resident glyph for the one-row crew view: '!' when blocked, '#' in a temper, 'z' when asleep. */
 function crewGlyph(ctx, r) {
   const g = sp(ROLE_GLYPH[r.role] ?? 'o', ctx.accentOf(r.modelKey), { b: r.status === 'working' });
   if (r.blocked) return [g, sp('!', K.bad, { b: true, em: true })];
   if (r.question) return [g, sp('?', K.warn, { b: true })];
+  if (r.mood === 'angry') return [g, angerMark(r)];
   if ((r.status === 'waiting' || r.stale) && r.mood === 'sleepy') return [g, sp('z', K.dim)];
   return [g];
 }
@@ -741,7 +748,7 @@ function crewRow(ctx, g) {
  * model, tool, output rate, age and task.
  */
 function residentLine(ctx, W, r, prefix, showModel, more) {
-  const head = [sp(prefix, K.faint), sp(ROLE_GLYPH[r.role] ?? 'o', ctx.accentOf(r.modelKey), { b: true }), r.blocked ? sp('!', K.bad, { b: true, em: true }) : sp(' '), sp(' ')];
+  const head = [sp(prefix, K.faint), sp(ROLE_GLYPH[r.role] ?? 'o', ctx.accentOf(r.modelKey), { b: true }), r.blocked ? sp('!', K.bad, { b: true, em: true }) : r.mood === 'angry' ? angerMark(r) : sp(' '), sp(' ')];
   const gap = W >= 58 ? 2 : 1;
   const name = clean(r.name) || clean(r.agentType) || 'agent';
   const task = clean(r.task);
@@ -856,7 +863,7 @@ function telemetryRows(ctx, level) {
 function legendRows(ctx) {
   const lead = ctx.pad ? ' ' : '';
   const W = ctx.cols - lead.length;
-  const long = [['@', 'foreman'], ['p', 'programmer'], ['r', 'researcher'], ['v', 'reviewer'], ['o', 'operator'], ['!', 'blocked'], ['z', 'asleep']];
+  const long = [['@', 'foreman'], ['p', 'programmer'], ['r', 'researcher'], ['v', 'reviewer'], ['o', 'operator'], ['!', 'blocked'], ['#', 'angry'], ['z', 'asleep']];
   const short = [['@', 'boss'], ['p', 'code'], ['r', 'research'], ['v', 'review'], ['o', 'other'], ['!', 'blocked']];
   for (const items of [long, short]) {
     const lines = [[]];
@@ -866,7 +873,7 @@ function legendRows(ctx) {
       if (w && w + need > W) { lines.push([]); w = 0; }
       const cur = lines[lines.length - 1];
       if (w) cur.push(sp('  '));
-      cur.push(sp(g, g === '!' ? K.bad : null, { b: true }), sp(' ' + name, K.faint));
+      cur.push(sp(g, g === '!' ? K.bad : g === '#' ? K.warn : null, { b: true }), sp(' ' + name, K.faint));
       w += g.length + 1 + name.length + (w ? 2 : 0);
     }
     if (lines.length <= 2 && lines.every((l) => rowWidth(l) <= W)) return lines.map((l) => [sp(lead), ...l]);

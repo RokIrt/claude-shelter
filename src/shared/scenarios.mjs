@@ -22,12 +22,21 @@ const CALM = {
   sonnet: track([[0, 9]], { remain: 3.2 * DAY, rate: 0.1 }),
 };
 
+/**
+ * Scripted context sizes in thousands of tokens: keyframes [tSec, kTokens] (linear between
+ * them), for a main agent by its id (seconds into the loop) or a cast member by its key
+ * (seconds into its cycle). Anyone not listed stays well under the 100k limit (tempers
+ * start at 80k).
+ */
+const QUIET_CONTEXT = { 'sim-main-1': [[0, 41], [120, 58]], 'sim-main-2': [[0, 48]], 'sim-main-3': [[0, 31]] };
+
 const SCRIPTS = {
   calm: { loop: 120, tracks: CALM },
   busy: { loop: 120, busy: true, tracks: { ...CALM, session: track([[0, 38], [120, 52]], { remain: 2.2 * HOUR, rate: 16 }) } },
   'model-warn': {
     loop: 60,
-    tracks: { ...CALM, fable: track([[0, 70], [30, 94], [60, 94]], { remain: 3.2 * DAY, rate: [[0, 6], [12, 10], [30, 14]] }) },
+    // The burn rate climbs in steps, so the smoke goes from a wisp to billowing on the way.
+    tracks: { ...CALM, fable: track([[0, 70], [30, 94], [60, 94]], { remain: 3.2 * DAY, rate: [[0, 1.5], [8, 3], [16, 6], [24, 10], [30, 14]] }) },
   },
   'model-cap': {
     loop: 60,
@@ -58,10 +67,24 @@ const SCRIPTS = {
       opus: CALM.opus, sonnet: CALM.sonnet,
     },
   },
+  context: {
+    loop: 90,
+    tracks: CALM,
+    // The foreman's context grows past the limit (80k at 11 s, 92k at 32 s, 100k at 48 s) until
+    // it is compacted at 76 s; the docs session sits just under the limit; two long-running
+    // subagents work their way up.
+    context: {
+      'sim-main-1': [[0, 66], [12, 81], [34, 93], [52, 102], [76, 131], [76.01, 31], [90, 37]],
+      'sim-main-2': [[0, 86]],
+      collector: [[6, 55], [52, 118]],
+      art: [[9, 40], [56, 90]],
+    },
+  },
   tour: {
     loop: 124,
+    context: { 'sim-main-1': [[0, 44], [40, 83], [62, 94], [100, 103], [116, 124], [116.01, 30], [124, 33]] },
     tracks: {
-      fable: track([[0, 39], [12, 72], [24, 94], [28, 100], [40, 100], [40.01, 3], [124, 8]], { resets: [40], remain: 3.2 * DAY, rate: [[0, 0.6], [12, 8], [20, 12], [40, 0.3]] }),
+      fable: track([[0, 39], [12, 72], [24, 94], [28, 100], [40, 100], [40.01, 3], [124, 8]], { resets: [40], remain: 3.2 * DAY, rate: [[0, 0.6], [5, 1.6], [12, 8], [20, 12], [40, 0.3]] }),
       session: track([[0, 22], [44, 30], [46, 82], [52, 100], [62, 100], [62.01, 2], [124, 9]], { resets: [62], remain: 2.2 * HOUR, rate: [[0, 9], [44, 45], [62, 9]] }),
       weekly: track([[0, 31], [64, 40], [66, 78], [78, 95], [82, 100], [100, 100], [100.01, 2], [124, 4]], { resets: [100], remain: 30 * HOUR, rate: [[0, 0.5], [64, 1], [74, 1.4], [100, 0.3]] }),
       opus: CALM.opus, sonnet: CALM.sonnet,
@@ -70,16 +93,17 @@ const SCRIPTS = {
 };
 
 export const SCENARIO_INFO = Object.freeze({
-  tour: { label: 'Grand tour', blurb: 'Every event in two minutes: overheat, fire, power trip, meltdown, and the resets.' },
+  tour: { label: 'Grand tour', blurb: 'Every event in two minutes: smoke, fire, power trip, meltdown, short tempers, and the resets.' },
   calm: { label: 'Calm shift', blurb: 'Normal operation with a handful of agents.' },
   busy: { label: 'Rush hour', blurb: 'Many parallel subagents and an extra model.' },
-  'model-warn': { label: 'Machine overheating', blurb: 'One model approaches its limit.' },
+  'model-warn': { label: 'Machine smoking', blurb: 'One model is projected to run out before its reset: it smokes more and more, then overheats.' },
   'model-cap': { label: 'Machine fire', blurb: 'One model reaches its limit; the others keep working.' },
   'session-cap': { label: 'Power trip', blurb: 'The session limit trips the switchboard.' },
   'weekly-warn': { label: 'Reactor running hot', blurb: 'The weekly limit is approaching.' },
   'weekly-cap': { label: 'Reactor meltdown', blurb: 'The weekly limit is reached: emergency power.' },
   generator: { label: 'Backup generator', blurb: 'Session limit reached with extra usage credits available.' },
   reset: { label: 'Reset and repair', blurb: 'Starts in full disaster, then each allowance resets.' },
+  context: { label: 'Short tempers', blurb: 'Contexts reach the 100k limit: agents turn angry at 80k, furious at 92k and raging once they are over it.' },
 });
 
 /** Scenario names, default first. */
@@ -196,6 +220,9 @@ export function scenarioSnapshot(name, tSec, nowMs) {
   const mainModel = (scenario === 'tour' || scenario === 'calm' || scenario === 'busy') && t % 100 >= 68 && t % 100 < 92
     ? 'claude-opus-5-5' : 'claude-fable-5-2';
   const mainActs = ['delegate', 'plan', 'code', 'think', 'delegate', 'research'];
+  const ctxScript = { ...QUIET_CONTEXT, ...script.context };
+  /** Context of a main agent (by id, at loop time) or a cast member (by key, at cycle time). */
+  const contextAt = (key, at, worked) => Math.round(1000 * (ctxScript[key] ? lerpKeys(ctxScript[key], at) : Math.min(60, 12 + worked * 0.9)));
   const mk = (id, kind, o) => {
     const modelKey = modelKeyOf(o.model);
     const working = o.status === 'working';
@@ -209,6 +236,7 @@ export function scenarioSnapshot(name, tSec, nowMs) {
       startedAt: Math.round(o.startedAt), lastActiveAt: Math.round(o.lastActiveAt), finishedAt: o.finishedAt ?? null,
       tokens: tokensFor(seedOf(id), worked, o.weight ?? 1),
       rate: flowing ? rateFor(seedOf(id), t, o.weight ?? 1) : zeroRate(),
+      context: contextAt(o.ctxKey ?? id, o.ctxAt ?? t, worked),
     };
   };
 
@@ -262,6 +290,7 @@ export function scenarioSnapshot(name, tSec, nowMs) {
         lastActiveAt: done ? startMs + (n * CYCLE + c.to) * 1000 : now,
         finishedAt: done ? Math.round(startMs + (n * CYCLE + c.to) * 1000) : null,
         workedSec: Math.min(tc, c.to) - c.from,
+        ctxKey: c.key, ctxAt: Math.min(tc, c.to),
       }));
     }
   }

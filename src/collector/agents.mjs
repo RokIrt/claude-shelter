@@ -193,6 +193,7 @@ export class AgentTracker {
       finishedAt: null,
       tokens: { ...stats.tokens },
       rate: stats.rate(now),
+      context: stats.context,
       question: stats.question,
     };
 
@@ -230,6 +231,7 @@ export class AgentTracker {
         finishedAt: sub.finishedAt,
         tokens: { ...s.tokens },
         rate: s.rate(now),
+        context: s.context,
         question: s.question,
       });
     }

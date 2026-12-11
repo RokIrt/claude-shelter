@@ -716,6 +716,8 @@ export function createUI({ root, actions }) {
       noteTone = 'bad';
     }
     const [st, stTone] = RES_STATUS[r.status] ?? [r.status, undefined];
+    // A temper only gets the note when nothing else has it (and the robot shows it: asleep ones do not).
+    if (!note && r.mood === 'angry') { note = T.temperNote(r); noteTone = T.STAGE_TONE[r.angerStage] ?? 'warn'; }
     if (r.question && !gone) { note = `${r.name} is asking you something and waits for your answer.`; noteTone = 'warn'; }
     const rows = [
       ...(r.question && !gone ? [{ k: 'question', label: 'Asks', kind: 'question', question: r.question, live: s.source === 'live' && src?.kind !== 'sim' }] : []),
@@ -730,7 +732,8 @@ export function createUI({ root, actions }) {
     if (machine) rows.push({ k: 'model', label: 'Model', kind: 'link', value: `${machine.label} · ${r.model}`, pick: { type: 'machine', modelKey: machine.modelKey } });
     else rows.push(row('model', 'Model', r.model));
     rows.push(
-      row('status', 'Status', gone ? 'Left the shelter' : `${st}${r.blocked ? ' · blocked' : ''}${r.stale ? ' · stale: no activity for over an hour' : ''} · mood: ${r.mood}`, gone || r.stale ? 'dim' : r.blocked ? 'bad' : stTone),
+      row('status', 'Status', gone ? 'Left the shelter' : `${st}${r.blocked ? ' · blocked' : ''}${r.stale ? ' · stale: no activity for over an hour' : ''} · mood: ${T.moodWord(r)}`, gone || r.stale ? 'dim' : r.blocked ? 'bad' : stTone),
+      row('ctx', 'Context', T.contextText(r), r.context == null ? 'dim' : T.STAGE_TONE[r.angerStage]),
       row('proj', 'Project', r.project ?? '--'),
       row('run', 'Running for', T.elapsed(now - r.startedAt)),
       row('last', 'Last active', r.status === 'working' && !r.stale && !gone ? 'now' : `${T.elapsed(now - r.lastActiveAt)} ago`),
@@ -754,8 +757,12 @@ export function createUI({ root, actions }) {
   function machineView(s, key) {
     const m = s.machines.find((x) => x.modelKey === key);
     if (!m) return { kind: 'Machine', title: cap(key), note: 'This machine is not in the shelter right now.', noteTone: 'dim', rows: [], tag: cap(key) };
-    const [chip, long, tone] = MACHINE_STATUS[m.status] ?? [m.status, m.status, undefined];
+    let [chip, long, tone] = MACHINE_STATUS[m.status] ?? [m.status, m.status, undefined];
+    const smoke = T.smokeText(m.smoke);
+    // Smoke is news of its own while the machine otherwise looks fine.
+    if (smoke && (m.status === 'running' || m.status === 'idle')) { chip = 'Smoking'; tone = 'warn'; }
     const rows = [row('status', 'Status', long, tone)];
+    if (smoke) rows.push(row('smoke', 'Smoke', smoke, T.STAGE_TONE[T.smokeStage(m.smoke)]));
     if (m.limit && s.telemetry.known) rows.push(...limitRows(m.limit, s), row('heat', 'Heat', `${Math.round(m.heat * 100)}%`, toneOf(m.limit)));
     else rows.push(...noDataRows(s, `separate allowance for ${m.label}: it draws on the shared session and weekly limits`));
     rows.push(

@@ -11,6 +11,10 @@ import { computeLayout } from '../src/world/layout.mjs';
 import { scenarioSnapshot, SCENARIOS } from '../src/shared/scenarios.mjs';
 import { derive, diffStates } from '../src/shared/derive.mjs';
 import { modelDef, zeroRate, zeroTokens } from '../src/shared/models.mjs';
+import { smokeStage } from '../src/shared/forecast.mjs';
+import { C } from '../src/gfx/palette.mjs';
+import { M_PLATE } from '../src/world/scene-layout.mjs';
+import { plateH } from '../src/world/scene-fx.mjs';
 
 const EPOCH = 1_794_790_000_000;
 const LAYOUTS = ['full', 'compact'];
@@ -186,6 +190,34 @@ test('a burning machine room flickers in firelight while the others carry on', (
   }
   assert.ok(fableDim > 0, 'fable room never flickered');
   assert.equal(othersDim, 0, 'other rooms should stay lit');
+});
+
+test('a machine projected to run out smokes more with every stage, and its gauge stays readable', () => {
+  const SMOKE = new Set([C.SMOKE_D, C.SMOKE, C.SMOKE_L]);
+  const smokePx = (fb, r) => { let n = 0; for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) if (SMOKE.has(fb.get(x, y) & 63)) n++; return n; };
+  for (const layout of LAYOUTS) {
+    // The same room and moments in a shelter where nothing smokes: what the art alone has in those colours.
+    const smoking = runner('model-warn', layout), calm = runner('calm', layout);
+    const seen = [];
+    for (const at of [3, 10, 26]) {
+      let n = 0, base = 0, onPlate = 0;
+      for (let i = 0; i < 12; i++) {                       // puffs drift: take a dozen frames
+        smoking.step(at + i * 0.11); calm.step(at + i * 0.11);
+        const L = computeLayout(layout, smoking.state.machines.map((m) => m.modelKey));
+        const rm = L.byId['machine:fable'];
+        const plate = { x: rm.x + M_PLATE.right - M_PLATE.w + 1, y: rm.y + M_PLATE.y, w: M_PLATE.w, h: plateH(M_PLATE.lines) };
+        const fb = smoking.render();
+        n += smokePx(fb, rm); onPlate += smokePx(fb, plate);
+        base += smokePx(calm.render(), rm);
+        assert.equal(smokePx(fb, L.byId['machine:opus']), smokePx(calm.render(), L.byId['machine:opus']), `${layout}@${at}: only the machine that is running out smokes`);
+      }
+      assert.equal(onPlate, 0, `${layout}@${at}: smoke over the gauge plate`);
+      seen.push(n - base);
+      assert.equal(smokeStage(smoking.state.machines.find((m) => m.modelKey === 'fable').smoke), seen.length);
+    }
+    assert.ok(seen[0] > 60, `${layout}: the first wisp is there to see (${seen})`);
+    assert.ok(seen[1] > seen[0] * 1.5 && seen[2] > seen[1] * 1.5, `${layout}: each stage smokes clearly more (${seen})`);
+  }
 });
 
 test('a weekly reset plays cool-down, repair and restart, then the shelter is back to normal', () => {

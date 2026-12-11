@@ -1,7 +1,9 @@
 // Wording for the HUD: turns LimitViews and statuses into short, concrete labels.
-import { formatCountdown, formatDuration, formatTokens } from '/src/shared/forecast.mjs';
+import { formatCountdown, formatDuration, formatTokens, smokeStage } from '/src/shared/forecast.mjs';
+import { ANGER_WORD } from '/src/shared/context.mjs';
+import { CONTEXT_LIMIT_TOKENS } from '/src/shared/contract.mjs';
 
-export { formatCountdown, formatDuration, formatTokens };
+export { formatCountdown, formatDuration, formatTokens, smokeStage };
 
 export const pct = (v) => (Number.isFinite(v) ? `${Math.round(v)}%` : '--');
 
@@ -96,6 +98,37 @@ export function burnText(limit, whatIf) {
 }
 
 export const perMin = (n) => `${formatTokens(n)}/min`;
+
+/** A machine's smoke in words, by stage (forecast.smokeStage); null when it does not smoke. */
+export function smokeText(smoke) {
+  return [null,
+    'A wisp: its allowance is projected to run out before the reset',
+    'Smoking: its allowance will run out well before the reset',
+    'Billowing: its allowance is about to run out',
+  ][smokeStage(smoke)];
+}
+
+/** Tone of a smoke or anger stage (1..3). */
+export const STAGE_TONE = [undefined, 'warn', 'warn', 'bad'];
+
+/** 'angry' | 'furious' | 'raging' for a resident whose context is too full, else its mood. */
+export const moodWord = (r) => (r.mood === 'angry' ? ANGER_WORD[r.angerStage] ?? 'angry' : r.mood);
+
+/** '93k of the 100k limit (93%)', with the temper it has put the agent in. */
+export function contextText(r) {
+  if (r.context == null) return 'not known yet';
+  const full = `${formatTokens(r.context)} of the ${formatTokens(CONTEXT_LIMIT_TOKENS)} limit (${pct((100 * r.context) / CONTEXT_LIMIT_TOKENS)})`;
+  return r.mood === 'angry' ? `${full} · ${ANGER_WORD[r.angerStage] ?? 'angry'}` : full;
+}
+
+/** Why a resident is in a temper, for the inspector's note; null when it is calm. */
+export function temperNote(r) {
+  if (!(r.angerStage > 0)) return null;
+  const limit = `the ${formatTokens(CONTEXT_LIMIT_TOKENS)} limit`;
+  if (r.angerStage === 1) return `${r.name} is angry: its context is getting close to ${limit}.`;
+  if (r.angerStage === 2) return `${r.name} is furious: its context is almost at ${limit}. Compacting or clearing it would calm it down.`;
+  return `${r.name} is raging: its context is over ${limit}. Compact or clear it.`;
+}
 
 /** Group digits: 12345 -> '12,345'. */
 export function num(n) {

@@ -207,3 +207,32 @@ export function heatOf(v) {
   const floor = v.level === 'critical' ? 0.82 : v.level === 'warn' ? 0.62 : 0;
   return clamp01(Math.max(pctHeat, fcHeat, floor));
 }
+
+/** Smoke at which stage 2 (a steady column) and stage 3 (billowing) begin. */
+export const SMOKE_COLUMN = 0.4, SMOKE_BILLOW = 0.7;
+
+/**
+ * Smoke 0..1 of an allowance that is projected to be used up before its reset. It starts as
+ * a wisp while the end is still far off and escalates with the allowance's level: each level
+ * is a band of smoke (ok: a wisp, warn: a column, critical: billowing), and inside its band
+ * the smoke grows as the end comes nearer or the allowance fills, whichever is further along.
+ * 0 when it reaches the reset, when nothing is known, and when it is already used up (fire).
+ * Follows the what-if multiplier like every forecast.
+ * @param {import('./contract.mjs').LimitView|null} v
+ */
+export function smokeOf(v) {
+  if (!v || v.level === 'exhausted' || v.survives !== false || v.exhaustInMs == null) return 0;
+  const near = NEAR_MS[v.scope] ?? NEAR_MS.model;
+  //                                      band            exhaustion from .. to   percent from .. to
+  const [lo, hi, t0, t1, p0, p1] = v.level === 'critical' ? [SMOKE_BILLOW, 1, near / 4, 0, CRITICAL_PCT, EXHAUSTED_PCT]
+    : v.level === 'warn' ? [SMOKE_COLUMN, SMOKE_BILLOW, near, near / 4, WARN_PCT, CRITICAL_PCT]
+    : [0.15, SMOKE_COLUMN, 4 * near, near, 50, WARN_PCT];
+  const byTime = clamp01((t0 - v.exhaustInMs) / (t0 - t1));
+  const byFill = clamp01((v.percent - p0) / (p1 - p0));
+  return Math.round((lo + (hi - lo) * Math.max(byTime, byFill)) * 1000) / 1000;
+}
+
+/** Smoke as a stage: 0 none, 1 a wisp, 2 a steady column, 3 billowing. */
+export function smokeStage(smoke) {
+  return !(smoke > 0) ? 0 : smoke < SMOKE_COLUMN ? 1 : smoke < SMOKE_BILLOW ? 2 : 3;
+}

@@ -16,6 +16,13 @@ export const CRITICAL_PCT = 92;
 export const EXHAUSTED_PCT = 100;
 
 /**
+ * The context limit of every agent, in tokens. An agent's temper follows its context like a
+ * level follows an allowance: angry at WARN_PCT of this, furious at CRITICAL_PCT, raging
+ * once it is over (see shared/context.mjs).
+ */
+export const CONTEXT_LIMIT_TOKENS = 100_000;
+
+/**
  * @typedef {{input:number, output:number, cacheRead:number, cacheWrite:number}} TokenCounts
  *   Cumulative raw token totals. Telemetry only: never converted into allowance.
  * @typedef {{input:number, output:number, cacheRead:number}} TokenRate   tokens per minute, recent
@@ -74,6 +81,9 @@ export const EXHAUSTED_PCT = 100;
  * @property {number|null} finishedAt    epoch ms, when status is 'done'
  * @property {TokenCounts} tokens        cumulative for this agent
  * @property {TokenRate} rate
+ * @property {number|null} [context]     tokens in its context window as of its latest request
+ *                                       (what the model was sent: input + cache read + cache write);
+ *                                       null or absent = not known yet
  * @property {import('./question.mjs').Question|null} [question]   open AskUserQuestion: the agent
  *   waits for the user to pick an answer (status 'waiting'); null or absent otherwise
  */
@@ -135,6 +145,10 @@ export const EXHAUSTED_PCT = 100;
  * @property {{accent:number, accent2:number, variant:number}} style
  * @property {LimitView|null} limit      null: the plan reports no allowance of its own for this model
  * @property {number} heat               0..1 (0 when limit is null)
+ * @property {number} smoke              0..1: its allowance is projected to be used up before the reset,
+ *                                       so it smokes, thicker the closer that is (stages: forecast.smokeStage).
+ *                                       0 when it reaches the reset, has no allowance of its own, or is
+ *                                       not powered (a machine on fire has its own smoke)
  * @property {'idle'|'running'|'hot'|'fire'|'pitstop'|'emergency'} status
  * @property {boolean} powered           status is idle | running | hot
  * @property {number} speed              0..1 work rate from token throughput
@@ -166,7 +180,14 @@ export const EXHAUSTED_PCT = 100;
  * @property {Activity} activity
  * @property {'terminal'|'documents'|'inspection'} station   workstation prop for its role
  * @property {string} icon               one of ICONS in src/gfx/actors.mjs
- * @property {'happy'|'neutral'|'focused'|'sleepy'|'worried'|'shocked'} mood
+ * @property {'happy'|'neutral'|'focused'|'sleepy'|'worried'|'shocked'|'angry'} mood
+ *                                       angry: its context is close to CONTEXT_LIMIT_TOKENS or over it
+ *                                       (how angry: angerStage)
+ * @property {number|null} context       tokens in its context; null = not known
+ * @property {0|1|2|3} angerStage        0 calm, 1 angry (80 % of the limit), 2 furious (92 %),
+ *                                       3 raging (over the limit); see context.angerStage.
+ *                                       Set whatever its mood: one blocked, or asleep in the lounge,
+ *                                       is no less full, it just does not show it
  * @property {boolean} blocked           its machine cannot run right now (fire, pit stop, emergency)
  * @property {boolean} stale             no activity for STALE_AFTER_MS: it waits in the lounge
  * @property {string|null} tool
@@ -184,7 +205,8 @@ export const EXHAUSTED_PCT = 100;
  * @property {'info'|'warn'|'critical'} level
  * @property {'model'|'session'|'weekly'|'generator'|'telemetry'|'agent'} scope
  * @property {string|null} modelKey
- * @property {string} [agentId]         scope 'agent': the resident it is about (an open question)
+ * @property {string} [agentId]         scope 'agent': the resident it is about (an open question,
+ *                                       or a context close to the limit or over it)
  * @property {string} text               concrete: 'Central power will run out 18 hours before reset'
  */
 
@@ -220,6 +242,8 @@ export const EXHAUSTED_PCT = 100;
  *   {type:'agent_left', id:string} |
  *   {type:'agent_model_changed', id:string, from:string, to:string} |
  *   {type:'agent_asked', id:string} |
+ *   {type:'agent_angrier', id:string, stage:1|2|3} |          its context grew into a higher anger stage
+ *   {type:'machine_smoking', modelKey:string, stage:1|2|3} |  a machine began to smoke, or smokes more
  *   {type:'limit_warning', scope:'model'|'session'|'weekly', modelKey:string|null} |
  *   {type:'limit_reached', scope:'model'|'session'|'weekly', modelKey:string|null} |
  *   {type:'limit_reset', scope:'model'|'session'|'weekly', modelKey:string|null} |

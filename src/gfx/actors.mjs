@@ -152,7 +152,13 @@ const FACES = {
   sleepy:  { open: ['......', '......', 'E.EE.E', '.E..E.'], shut: ['......', '......', 'EE..EE', '......'] },
   worried: { open: ['......', '.E..E.', 'E....E', '.m.m..'], shut: ['......', '......', 'E....E', '.m.m..'], alt: ['......', '.E..E.', 'E....E', '..m.m.'] },
   shocked: { open: ['EE..EE', 'EE..EE', '..rr..', '..rr..'], shut: ['EE..EE', 'EE..EE', '..rr..', '..rr..'], alt: ['EE..EE', 'EE..EE', '......', '..rr..'] },
+  // Brows drawn down to the middle. Three stages of temper (ResidentLook.anger): a scowl,
+  // gritted teeth, and shouting out of a screen gone red.
+  angry:   { open: ['m....m', '.m..m.', '.E..E.', '..mm..'], shut: ['m....m', '.m..m.', '......', '..mm..'] },
+  furious: { open: ['m....m', '.m..m.', '.E..E.', '.rrrr.'], shut: ['m....m', '.m..m.', '......', '.rrrr.'], alt: ['m....m', '.m..m.', '.E..E.', '.r..r.'] },
+  raging:  { open: ['m....m', '.m..m.', '.E..E.', '.mmmm.'], shut: ['m....m', '.m..m.', '.E..E.', '.mmmm.'], alt: ['m....m', '.m..m.', '.E..E.', '..mm..'] },
 };
+const ANGER_FACE = [null, 'angry', 'furious', 'raging'];
 // How far each face may shift sideways (eyes glancing) without leaving the screen.
 for (const f of Object.values(FACES)) {
   let lo = 5, hi = 0;
@@ -163,6 +169,7 @@ for (const f of Object.values(FACES)) {
 const FACE_COLS = {
   happy: [C.MINT, C.GREEN_L], neutral: [C.CYAN_L, C.CYAN], focused: [C.CYAN_L, C.CYAN],
   sleepy: [C.TEAL, C.TEAL], worried: [C.AMBER_L, C.AMBER], shocked: [C.WHITE, C.RED_L],
+  angry: [C.AMBER_L, C.ORANGE], furious: [C.YELLOW, C.RED_L], raging: [C.WHITE, C.YELLOW],
 };
 // Mood used when the caller gives none.
 const POSE_MOOD = { work: 'focused', read: 'focused', inspect: 'focused', sit: 'sleepy', panic: 'shocked', cheer: 'happy' };
@@ -415,7 +422,10 @@ const B_RUN = [runSpread('S', 'M'), runTuck('M', 'S'), runSpread('M', 'S'), runT
  * @property {1|-1} facing   1 = facing right, -1 = facing left
  * @property {string} uniform  key into UNIFORMS (the agent's model key)
  * @property {[number, number, number]} [colors] explicit [main, shade, trim] overriding uniform
- * @property {'happy'|'neutral'|'focused'|'sleepy'|'worried'|'shocked'} [mood]  face expression
+ * @property {'happy'|'neutral'|'focused'|'sleepy'|'worried'|'shocked'|'angry'} [mood]  face expression
+ * @property {1|2|3} [anger]  with mood 'angry', how angry: 1 a scowl (default), 2 furious (gritted
+ *   teeth, a shudder now and then), 3 raging (red screen, shouting, trembling all the time).
+ *   What goes on around the head (anger mark, steam) is drawTemper's.
  * @property {number} [seed]  per-resident integer so blinks and bobbing are not synchronised
  */
 
@@ -460,7 +470,9 @@ function paintResident(fb, cx, floorY, t, r) {
   const opt = flip ? FLIP : undefined;
   const ph = hash(seed, 71);                 // 0..1 personal phase
   const pose = r.pose;
-  const mood = FACES[r.mood] ? r.mood : (POSE_MOOD[pose] ?? 'neutral');
+  let mood = FACES[r.mood] ? r.mood : (POSE_MOOD[pose] ?? 'neutral');
+  const anger = mood === 'angry' ? Math.max(1, Math.min(3, r.anger | 0)) : 0;
+  if (anger) mood = ANGER_FACE[anger];
   const face = FACES[mood], fc = FACE_COLS[mood];
   const blink = ((t + ph * 9) % (2.6 + hash(seed, 5) * 2.4)) < 0.14;
 
@@ -531,6 +543,8 @@ function paintResident(fb, cx, floorY, t, r) {
       look = la < 0.08 ? -1 : la < 0.5 ? 0 : la < 0.62 ? 1 : 0;
     }
   }
+  // Temper: a furious one shudders now and then, a raging one trembles all the time.
+  if (anger >= 3 || (anger === 2 && ((t * 0.6 + ph) % 1) < 0.22)) ox += Math.floor(t * 13 + ph * 4) & 1;
 
   // Canvas column c (facing-right space) lands on screen x = X0 + c, or mirrored X1 - c.
   const X0 = cx - (CW >> 1) + ox, X1 = cx + (CW >> 1) - 1 - ox;
@@ -544,7 +558,10 @@ function paintResident(fb, cx, floorY, t, r) {
   // Antenna lamp: a slow heartbeat, an alarm flicker when shocked, dim when dozing.
   if (role !== 'foreman') {
     let lamp = -1;
-    if (mood === 'shocked') lamp = Math.floor(t * 8 + ph * 2) & 1 ? C.RED_L : C.YELLOW;
+    if (anger >= 3) lamp = Math.floor(t * 8 + ph * 2) & 1 ? C.RED_L : C.YELLOW;
+    else if (anger === 2) lamp = Math.floor(t * 4 + ph * 2) & 1 ? C.RED_L : C.RED;
+    else if (anger === 1) { if (((t + ph * 5) % 1.1) < 0.35) lamp = C.ORANGE; }
+    else if (mood === 'shocked') lamp = Math.floor(t * 8 + ph * 2) & 1 ? C.RED_L : C.YELLOW;
     else if (mood === 'sleepy') lamp = cols[1];
     else if (((t + ph * 5) % 2.2) < 0.12) lamp = C.WHITE;
     if (lamp >= 0) { const c = 6 + hx; fb.px(flip ? X1 - c : X0 + c, by + 2 + hy, lamp); }
@@ -570,6 +587,8 @@ function paintResident(fb, cx, floorY, t, r) {
   if (mood === 'sleepy' && !blink && ((t * 0.21 + ph) % 1) > 0.9) map = face.shut;   // a drowsy peek
   look = look < face.lo ? face.lo : look > face.hi ? face.hi : look;
   const fx0 = 4 + hx + look, fy0 = by + 5 + hy;
+  // raging: the whole screen has gone red, and flickers
+  if (anger >= 3) fb.rect(flip ? X1 - (9 + hx) : X0 + 4 + hx, fy0, 6, 4, Math.floor(t * 6 + ph * 2) & 1 ? C.RED : C.RED_D);
   for (let j = 0; j < 4; j++) {
     const row = map[j];
     for (let i = 0; i < 6; i++) {
@@ -601,6 +620,53 @@ function paintResident(fb, cx, floorY, t, r) {
     fb.px(flip ? X1 - (k ? 0 : 1) : X0 + (k ? 0 : 1), by + 4 + k, C.YELLOW);
     fb.px(flip ? X1 - (k ? 12 : 13) : X0 + (k ? 12 : 13), by + 5 - k, C.CREAM);
   }
+}
+
+// The comic anger mark (a popping vein): four brackets around a gap, 5x5. [dx, dy, ...]
+const VEIN = [0, 0, 1, 0, 3, 0, 4, 0, 0, 1, 4, 1, 0, 3, 4, 3, 0, 4, 1, 4, 3, 4, 4, 4];
+
+/**
+ * A resident's temper, drawn around its head. It is not part of the outlined figure, so
+ * the world can draw it over the room lighting: an anger mark beside the head, on the
+ * side it is not facing (its workstation is on the other), and steam blowing out of both
+ * sides of the head. (cx, floorY) as for drawResident.
+ * @param {1|2|3} stage  1 angry: the mark comes and goes; 2 furious: the mark stays and
+ *   pulses, steam in puffs; 3 raging: the mark flashes and jumps, steam all the time
+ * @param {{facing?:1|-1, seed?:number, drop?:number}} [opts]  drop: how much lower the head
+ *   sits (SIT_DROP when seated)
+ */
+export function drawTemper(fb, cx, floorY, t, stage, opts = {}) {
+  stage |= 0;
+  if (stage < 1) return;
+  cx = Math.floor(cx); floorY = Math.floor(floorY);
+  const seed = (opts.seed ?? 0) | 0, ph = hash(seed, 71);
+  const top = floorY - RESIDENT_H + 2 + (opts.drop ?? 0);       // top row of the head
+  if (stage >= 2) {
+    // Jets from both sides of the head (x cx-4 .. cx+3), out and up, thinning as they go.
+    const n = stage >= 3 ? 3 : 2, rate = stage >= 3 ? 1.9 : 1.3;
+    for (let side = -1; side <= 1; side += 2) {
+      for (let k = 0; k < n; k++) {
+        const cyc = t * rate + ph + k / n + (side > 0 ? 0.37 : 0);
+        const p = cyc - Math.floor(cyc);
+        if (stage === 2 && ((Math.floor(cyc / 2) + (side > 0 ? 1 : 0)) & 1)) continue;   // in puffs, a side at a time
+        const x = (side < 0 ? cx - 6 : cx + 5) + side * Math.round(p * 4);
+        const y = top + 2 - Math.round(p * 5);
+        fb.px(x, y, p < 0.55 ? C.WHITE : C.STEEL_LL);
+        if (p > 0.25 && p < 0.8) fb.px(x + side, y, C.STEEL_LL);
+        if (p > 0.45) fb.px(x, y - 1, p < 0.75 ? C.WHITE : C.STEEL_L);
+      }
+    }
+  }
+  // the mark: stage 1 pops up for a moment every couple of seconds
+  if (stage === 1 && ((t * 0.55 + ph) % 1) > 0.45) return;
+  const back = opts.facing < 0 ? 1 : -1;
+  const k = Math.floor(t * (stage >= 3 ? 7 : 3) + ph * 3) & 1;
+  // by the upper corner of the head, just clear of its outline (and of a status bubble above it)
+  const x0 = (back < 0 ? cx - 11 : cx + 6) + (stage >= 3 && k ? back : 0);
+  const y0 = top - 4 - (stage >= 3 ? k : 0);
+  const col = stage >= 3 ? (k ? C.YELLOW : C.RED_L) : stage === 2 ? (k ? C.ORANGE : C.RED_L) : C.RED_L;
+  for (let i = 0; i < VEIN.length; i += 2) fb.px(x0 + VEIN[i] + 1, y0 + VEIN[i + 1] + 1, C.INK);   // drop shadow
+  for (let i = 0; i < VEIN.length; i += 2) fb.px(x0 + VEIN[i], y0 + VEIN[i + 1], col);
 }
 
 // ---------------------------------------------------------------------------------

@@ -127,6 +127,21 @@ test('every scenario shows every allowance percent and the top alert at 48x24 an
   }
 });
 
+test('a smoking machine and agents in a temper are marked', () => {
+  const view = (name, t, cols = 64, rows = 30) => renderCompact(stateOf(name, t), { cols, rows, color: false }).join('\n');
+  assert.match(view('model-warn', 4), /Fable .*73% SMOKE/, 'projected to run out: it smokes while it still runs fine');
+  assert.match(view('model-warn', 26), /Fable .*HOT/, 'once it runs hot, that is the word');
+  assert.doesNotMatch(view('model-warn', 26), /SMOKE/);
+  assert.doesNotMatch(view('calm', 4), /SMOKE/);
+  const tempers = view('context', 66, 100, 44);
+  assert.match(tempers, /@# shelter-dev/, 'the raging foreman carries the mark at its machine');
+  assert.match(tempers, /shelter-dev is raging: its context is over the limit \(119k of 100k tokens\)/);
+  assert.match(tempers, /# angry/, 'and the legend explains it');
+  assert.doesNotMatch(view('calm', 66, 100, 44), /@#/);
+  // one row for the console and the lounge: the waiting docs session is cross, not asleep
+  assert.match(view('context', 66, 60, 18), /Control @#/);
+});
+
 test('header names the source and shows the what-if badge only when not x1', () => {
   const sim = stripAnsi(renderCompact(stateOf('tour', 30), { cols: 60, rows: 30, color: false })[0]);
   assert.match(sim, /TOKEN SHELTER/);

@@ -400,6 +400,16 @@ export function createAudio() {
       blip(t + 0.9 + i * 0.085, { type: 'triangle', f0: f / 2, peak: 0.05, a: 0.004, d: last ? 0.5 : 0.16 });
     });
   }
+  function hiss(t, stage = 1) {     // a machine starts to smoke, or smokes more: escaping gas
+    const n = Math.max(1, Math.min(3, stage));
+    for (let i = 0; i < n; i++) burst(t + i * 0.22, { type: 'highpass', f0: 5200, f1: 1500, sweep: 0.45, q: 0.7, peak: 0.05 + 0.02 * n, a: 0.04, d: 0.5 });
+  }
+  function grumble(t, stage = 1) {  // an agent losing its temper: a low growl, sharper each stage
+    const n = Math.max(1, Math.min(3, stage));
+    blip(t, { type: 'sawtooth', f0: 120, f1: 72, sweep: 0.3, peak: 0.06 + 0.02 * n, a: 0.02, d: 0.32, lp: 520 });
+    if (n >= 2) blip(t + 0.2, { type: 'sawtooth', f0: 150, f1: 84, sweep: 0.25, peak: 0.07 + 0.02 * n, a: 0.02, d: 0.3, lp: 700 });
+    if (n >= 3) blip(t + 0.4, { type: 'square', f0: 210, f1: 120, sweep: 0.2, peak: 0.07, a: 0.01, d: 0.28, lp: 900 });
+  }
   function sputter(t, starting = true) {   // engine catching (or dying)
     const gaps = starting ? [0.24, 0.3, 0.17, 0.2, 0.12, 0.1, 0.08, 0.07, 0.06, 0.06, 0.06] : [0.08, 0.1, 0.14, 0.2, 0.3];
     let at = t;
@@ -420,6 +430,8 @@ export function createAudio() {
       case 'agent_left': return shot('left', 0.2, 1.1, 0.3, chime);
       case 'agent_model_changed': return shot('model', 0.25, 0.3, 0.25, (t) => clunk(t));
       case 'agent_asked': return shot('ask', 1, 1.6, 0, (t) => { ding(t, 1); ding(t + 0.14, 1.26); });   // "ding-ding?": a question for you
+      case 'agent_angrier': return shot('angry', 0.7, 0.8, 0.4, (t) => grumble(t, e.stage));
+      case 'machine_smoking': return shot(`smoke:${e.modelKey ?? ''}`, 1.5, 1.2, 0, (t) => hiss(t, e.stage));
       case 'limit_warning': return shot(`warn:${scope}:${e.modelKey ?? ''}`, 1, 0.4, 0, chirp);
       case 'limit_reached':
         if (scope === 'weekly') return shot('reach:weekly', 2, 3.2, 0, explosion);

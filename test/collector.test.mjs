@@ -221,6 +221,28 @@ test('transcript: title, model hints, sidechains, junk lines', () => {
   assert.equal(sub.tokens.input, 7);
 });
 
+test('transcript: context is what the latest request was sent, and falls again after a compaction', () => {
+  const s = new TranscriptStats({ main: true });
+  assert.equal(s.context, null, 'not known before the first reply');
+  // one message in two lines: counted once, like its tokens
+  s.consumeLine(JSON.stringify(assistant({ id: 'm1', usage: usage(10, 500, 90_000, 2_000), block: { type: 'thinking', thinking: '…' } })));
+  s.consumeLine(JSON.stringify(assistant({ id: 'm1', usage: usage(10, 500, 90_000, 2_000), block: toolUse('Read') })));
+  assert.equal(s.context, 92_010, 'input + cache read + cache write; the reply itself is not in it yet');
+  s.consumeLine(JSON.stringify(assistant({ id: 'm2', usage: usage(4, 300, 118_000, 1_500) })));
+  assert.equal(s.context, 119_504, 'it is the latest request, not a running total');
+  // a subagent's message in the main transcript is not the main agent's context
+  s.consumeLine(JSON.stringify(assistant({ id: 'm3', sidechain: true, usage: usage(1, 1, 5_000, 0) })));
+  assert.equal(s.context, 119_504);
+  // an entry without numbers (an error stub) says nothing about it
+  s.consumeLine(JSON.stringify(assistant({ id: 'm4', usage: usage(0, 0, 0, 0) })));
+  assert.equal(s.context, 119_504);
+  // after /compact or /clear the next request is small again
+  s.consumeLine(JSON.stringify(assistant({ id: 'm5', usage: usage(20, 200, 0, 17_000) })));
+  assert.equal(s.context, 17_020);
+  s.reset();
+  assert.equal(s.context, null);
+});
+
 // ───────────────────────────── questions (AskUserQuestion) ─────────────────────────────
 
 const ASK_INPUT = {
@@ -407,6 +429,7 @@ test('agents: a live session becomes a main agent', (t) => {
     startedAt: session.startedAt, lastActiveAt: T0, finishedAt: null,
     tokens: { input: 5, output: 600, cacheRead: 75000, cacheWrite: 17900 },
     rate: { input: 5, output: 600, cacheRead: 75000 },
+    context: 46_903,   // what the latest request (m2) was sent: 3 + 46000 + 900
     question: null,
   });
   assert.equal(main.task.length, 80);
@@ -471,6 +494,7 @@ test('agents: subagent running -> done -> dropped', (t) => {
       startedAt: T0 - 40_000, lastActiveAt: T0 - 20_000, finishedAt: null,
       tokens: { input: 4, output: 40, cacheRead: 400, cacheWrite: 4000 },
       rate: null,
+      context: 4404,
       question: null,
     });
 

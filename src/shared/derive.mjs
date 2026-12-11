@@ -1,5 +1,7 @@
 // Snapshot -> ShelterState, and ShelterState pairs -> ShelterEvents. Pure, isomorphic.
-import { projectLimit, heatOf, formatDuration } from './forecast.mjs';
+import { projectLimit, heatOf, smokeOf, smokeStage, formatDuration, formatTokens } from './forecast.mjs';
+import { angerStage } from './context.mjs';
+import { CONTEXT_LIMIT_TOKENS } from './contract.mjs';
 import { zeroRate, zeroTokens } from './models.mjs';
 import { normalizeQuestion } from './question.mjs';
 
@@ -121,6 +123,8 @@ export function derive(snap, opts = {}) {
     return {
       modelKey: m.key, label: m.label, design: m.design, style: m.style,
       limit, heat, status, powered,
+      // Projected to be used up before the reset: it smokes. A dead machine does not.
+      smoke: powered ? smokeOf(limit) : 0,
       speed: powered ? speedOf(m.rate, working) : 0,
       rate: m.rate ?? zeroRate(), tokens: m.tokens ?? zeroTokens(),
       residentIds: [],
@@ -153,6 +157,15 @@ export function derive(snap, opts = {}) {
       icon = asleep ? 'zzz' : 'wait'; mood = asleep ? 'sleepy' : 'neutral';
     } else if (power === 'emergency') mood = 'worried';
     else if (a.activity === 'delegate' || a.activity === 'plan') mood = 'happy';
+    // A context nearing its limit wears on its temper, and one over it enrages: working or
+    // waiting at the console (too cross to doze off there). Not while something bigger is
+    // going on (its machine is down), and not once its session sleeps in the lounge.
+    const context = Number.isFinite(a.context) && a.context >= 0 ? Math.round(a.context) : null;
+    const anger = a.status === 'done' ? 0 : angerStage(context);
+    if (anger > 0 && !blocked && !stale) {
+      mood = 'angry';
+      if (icon === 'zzz') icon = 'wait';
+    }
     const parent = a.parentId ? byId.get(a.parentId) : null;
     if (place === 'machine' && machine) machine.residentIds.push(a.id);
     return {
@@ -160,6 +173,7 @@ export function derive(snap, opts = {}) {
       parentId: a.parentId ?? null, parentName: parent?.name ?? null,
       model: a.model, modelKey: a.modelKey, place, status: a.status, activity: a.activity,
       station: STATION[role], icon, mood, blocked, stale,
+      context, angerStage: anger,
       tool: a.tool ?? null, task: a.task ?? null, question,
       startedAt: a.startedAt, lastActiveAt: a.lastActiveAt,
       tokens: a.tokens ?? zeroTokens(), rate: a.rate ?? zeroRate(),
@@ -217,6 +231,16 @@ function buildAlerts(state, views) {
     if (!r.question) continue;
     out.push({ id: `agent:${r.id}:${r.question.id}`, level: 'warn', scope: 'agent', modelKey: null, agentId: r.id, text: `${r.name} asks: ${r.question.items[0].question}` });
   }
+  // A context reaching its limit escalates: the robot alone shows it is angry, a furious one
+  // (nearly there) is noted, a raging one (over the limit) is a warning. One asleep in the
+  // lounge can wait.
+  for (const r of state.residents) {
+    if (!(r.angerStage >= 2) || r.stale || r.status === 'done') continue;
+    const full = `${formatTokens(r.context)} of ${formatTokens(CONTEXT_LIMIT_TOKENS)} tokens`;
+    out.push(r.angerStage >= 3
+      ? { id: `agent:${r.id}:context:3`, level: 'warn', scope: 'agent', modelKey: null, agentId: r.id, text: `${r.name} is raging: its context is over the limit (${full})` }
+      : { id: `agent:${r.id}:context:2`, level: 'info', scope: 'agent', modelKey: null, agentId: r.id, text: `${r.name} is furious: its context is almost at the limit (${full})` });
+  }
   const g = state.generator;
   if (g.running) {
     const used = g.utilization != null ? ` (${Math.round(g.utilization * 100)}% of the monthly credit limit used)` : '';
@@ -250,6 +274,7 @@ export function diffStates(prev, next) {
     if (p.status !== 'done' && r.status === 'done') events.push({ type: 'agent_left', id: r.id });
     if (p.modelKey !== r.modelKey) events.push({ type: 'agent_model_changed', id: r.id, from: p.modelKey, to: r.modelKey });
     if (r.question && r.question.id !== p.question?.id) events.push({ type: 'agent_asked', id: r.id });
+    if (r.angerStage > (p.angerStage ?? 0)) events.push({ type: 'agent_angrier', id: r.id, stage: r.angerStage });
   }
   for (const p of was.values()) {
     if (!is.has(p.id) && p.status !== 'done') events.push({ type: 'agent_left', id: p.id });
@@ -271,6 +296,13 @@ export function diffStates(prev, next) {
     if (reset) { events.push({ type: 'limit_reset', ...ref }); continue; }
     if (v.level === 'exhausted' && p.level !== 'exhausted') events.push({ type: 'limit_reached', ...ref });
     else if ((v.level === 'warn' || v.level === 'critical') && p.level === 'ok') events.push({ type: 'limit_warning', ...ref });
+  }
+  // Smoke that starts or thickens. Judged by the allowance, so a machine that was only
+  // switched off for a while (pit stop) does not announce the same smoke again.
+  const smoked = new Map(prev.machines.map((m) => [m.modelKey, smokeStage(smokeOf(m.limit))]));
+  for (const m of next.machines) {
+    const stage = smokeStage(m.smoke);
+    if (stage > (smoked.get(m.modelKey) ?? Infinity)) events.push({ type: 'machine_smoking', modelKey: m.modelKey, stage });
   }
   if (next.generator.running && !prev.generator.running) events.push({ type: 'generator_started' });
   if (!next.generator.running && prev.generator.running) events.push({ type: 'generator_stopped' });

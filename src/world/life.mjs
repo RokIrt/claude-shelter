@@ -20,7 +20,7 @@
 import * as G from '../gfx/geom.mjs';
 import { C } from '../gfx/palette.mjs';
 import { hash } from '../gfx/fb.mjs';
-import { drawResident, drawWorkstation, drawBubble, drawSpeech, speechSize, SIT_DROP } from '../gfx/actors.mjs';
+import { drawResident, drawWorkstation, drawBubble, drawSpeech, speechSize, drawTemper, SIT_DROP } from '../gfx/actors.mjs';
 import { drawElevatorCar, drawElevatorDoors } from '../gfx/env.mjs';
 import { createCar, resetCar, stepCar, stopY, riderCount, CAP, RIDER_DX, OUT, DOWN, UP, CROSS } from './life-car.mjs';
 import { createItems } from './life-items.mjs';
@@ -112,7 +112,7 @@ export function createLife() {
   let req = new Uint8Array(1);
   // draw order, rebuilt every update
   const floorList = [], carList = [], ladderList = [];
-  const look = { role: 'operator', pose: 'idle', facing: 1, uniform: 'generic', colors: undefined, mood: 'neutral', seed: 0 };
+  const look = { role: 'operator', pose: 'idle', facing: 1, uniform: 'generic', colors: undefined, mood: 'neutral', anger: 0, seed: 0 };
   const wsOpts = { active: false, facing: 1, seed: 0 };
   // bubble layout scratch
   const bub = [], bx = [], by = [];
@@ -456,6 +456,7 @@ export function createLife() {
   function setLook(r) {
     const rs = r.rs;
     look.role = rs.role; look.pose = r.pose; look.facing = r.dfacing; look.mood = rs.mood; look.seed = r.seed;
+    look.anger = rs.mood === 'angry' ? rs.angerStage : 0;
     look.uniform = rs.modelKey;
     const m = mByKey.get(rs.modelKey);
     if (m && m.design === 'generic') {
@@ -650,6 +651,11 @@ export function createLife() {
       if (!L || c.layout.key !== L.key) return;
       const tt = c.t, epoch = Math.floor(tt / 3);
       selId = c.selection?.type === 'resident' ? c.selection.id : null;
+      // tempers first: an anger mark and steam around the head of anyone whose context is too full
+      for (const r of floorList) {
+        if (r.rs.mood !== 'angry' || r.leaving || r.cheerUntil > tt || r.pose === 'panic') continue;
+        drawTemper(fb, r.dx, r.dy, tt, r.rs.angerStage, { facing: r.dfacing, seed: r.seed, drop: r.pose === 'sit' ? SIT_DROP : 0 });
+      }
       bub.length = 0;
       for (const r of floorList) if (bubbleShown(r)) bub.push(r);
       // riders packed in the car share one bubble, taking turns
