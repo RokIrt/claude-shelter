@@ -1,7 +1,7 @@
 // Wording for the HUD: turns LimitViews and statuses into short, concrete labels.
 import { formatCountdown, formatDuration, formatTokens, smokeStage, smokeOf } from '/src/shared/forecast.mjs';
 import { ANGER_WORD } from '/src/shared/context.mjs';
-import { CONTEXT_LIMIT_TOKENS } from '/src/shared/contract.mjs';
+import { CONTEXT_WINDOW_200K } from '/src/shared/contract.mjs';
 
 export { formatCountdown, formatDuration, formatTokens, smokeStage, smokeOf };
 
@@ -117,17 +117,28 @@ export const STAGE_TONE = [undefined, 'warn', 'warn', 'bad'];
 /** 'angry' | 'furious' | 'raging' for a resident whose context is too full, else its mood. */
 export const moodWord = (r) => (r.mood === 'angry' ? ANGER_WORD[r.angerStage] ?? 'angry' : r.mood);
 
-/** '93k of the 100k limit (93%)', with the temper it has put the agent in. */
+/** '372k of the 400k limit (93%)', with the temper it has put the agent in. */
 export function contextText(r) {
   if (r.context == null) return 'not known yet';
-  const full = `${formatTokens(r.context)} of the ${formatTokens(CONTEXT_LIMIT_TOKENS)} limit (${pct((100 * r.context) / CONTEXT_LIMIT_TOKENS)})`;
+  const full = `${formatTokens(r.context)} of the ${formatTokens(r.contextLimit)} limit (${pct((100 * r.context) / r.contextLimit)})`;
   return r.mood === 'angry' ? `${full} · ${ANGER_WORD[r.angerStage] ?? 'angry'}` : full;
+}
+
+/** A window size without the needless decimal: '1M', '200k'. */
+const windowSize = (n) => formatTokens(n).replace('.0', '');
+
+/** Where an agent's context limit comes from: the window of its model. */
+export function contextLimitText(r) {
+  const limit = formatTokens(r.contextLimit), window = windowSize(r.contextWindow);
+  return r.contextWindow > CONTEXT_WINDOW_200K
+    ? `${limit} of its ${window} window: where Claude Code compacts by default`
+    : `${limit}: the whole window of its model`;
 }
 
 /** Why a resident is in a temper, for the inspector's note; null when it is calm. */
 export function temperNote(r) {
   if (!(r.angerStage > 0)) return null;
-  const limit = `the ${formatTokens(CONTEXT_LIMIT_TOKENS)} limit`;
+  const limit = `its ${formatTokens(r.contextLimit)} limit`;
   if (r.angerStage === 1) return `${r.name} is angry: its context is getting close to ${limit}.`;
   if (r.angerStage === 2) return `${r.name} is furious: its context is almost at ${limit}. Compacting or clearing it would calm it down.`;
   return `${r.name} is raging: its context is over ${limit}. Compact or clear it.`;

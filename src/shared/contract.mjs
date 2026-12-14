@@ -16,11 +16,19 @@ export const CRITICAL_PCT = 92;
 export const EXHAUSTED_PCT = 100;
 
 /**
- * The context limit of every agent, in tokens. An agent's temper follows its context like a
- * level follows an allowance: angry at WARN_PCT of this, furious at CRITICAL_PCT, raging
- * once it is over (see shared/context.mjs).
+ * Context windows, in tokens: the most a model takes in one request. The current models
+ * have the large one, older ones the small one (which model has which: context.mjs).
  */
-export const CONTEXT_LIMIT_TOKENS = 100_000;
+export const CONTEXT_WINDOW_1M = 1_000_000;
+export const CONTEXT_WINDOW_200K = 200_000;
+/**
+ * The context limit of an agent on a 1M window: where Claude Code compacts a conversation
+ * by default on such a model (its "auto" auto-compact window). On a 200k window the limit
+ * is the whole window. An agent's temper follows its context like a level follows an
+ * allowance: angry at WARN_PCT of its limit, furious at CRITICAL_PCT, raging once it is
+ * over (see shared/context.mjs).
+ */
+export const CONTEXT_LIMIT_1M = 400_000;
 
 /**
  * @typedef {{input:number, output:number, cacheRead:number, cacheWrite:number}} TokenCounts
@@ -181,9 +189,12 @@ export const CONTEXT_LIMIT_TOKENS = 100_000;
  * @property {'terminal'|'documents'|'inspection'} station   workstation prop for its role
  * @property {string} icon               one of ICONS in src/gfx/actors.mjs
  * @property {'happy'|'neutral'|'focused'|'sleepy'|'worried'|'shocked'|'angry'} mood
- *                                       angry: its context is close to CONTEXT_LIMIT_TOKENS or over it
+ *                                       angry: its context is close to contextLimit or over it
  *                                       (how angry: angerStage)
  * @property {number|null} context       tokens in its context; null = not known
+ * @property {number} contextWindow      context window of its model, in tokens (context.contextWindowOf)
+ * @property {number} contextLimit       what its context should stay within, in tokens: 400k on a
+ *                                       1M window, the whole window on a 200k one (context.contextLimitOf)
  * @property {0|1|2|3} angerStage        0 calm, 1 angry (80 % of the limit), 2 furious (92 %),
  *                                       3 raging (over the limit); see context.angerStage.
  *                                       Set whatever its mood: one blocked, or asleep in the lounge,

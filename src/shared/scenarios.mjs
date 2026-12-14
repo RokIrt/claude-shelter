@@ -25,8 +25,8 @@ const CALM = {
 /**
  * Scripted context sizes in thousands of tokens: keyframes [tSec, kTokens] (linear between
  * them), for a main agent by its id (seconds into the loop) or a cast member by its key
- * (seconds into its cycle). Anyone not listed stays well under the 100k limit (tempers
- * start at 80k).
+ * (seconds into its cycle). Anyone not listed stays well under its limit (400k on a 1M
+ * window, where tempers start at 320k).
  */
 const QUIET_CONTEXT = { 'sim-main-1': [[0, 41], [120, 58]], 'sim-main-2': [[0, 48]], 'sim-main-3': [[0, 31]] };
 
@@ -75,19 +75,21 @@ const SCRIPTS = {
   context: {
     loop: 90,
     tracks: CALM,
-    // The foreman's context grows past the limit (80k at 11 s, 92k at 32 s, 100k at 48 s) until
-    // it is compacted at 76 s; the docs session sits just under the limit; two long-running
-    // subagents work their way up.
+    // The foreman's context grows past its 400k limit (320k at 11 s, 368k at 32 s, 400k at 48 s)
+    // until it is compacted at 76 s; two long-running subagents work their way up. The docs
+    // session runs an older model with a 200k window: 172k is close to its limit, where the
+    // foreman with a 1M window would not even notice.
     context: {
-      'sim-main-1': [[0, 66], [12, 81], [34, 93], [52, 102], [76, 131], [76.01, 31], [90, 37]],
-      'sim-main-2': [[0, 86]],
-      collector: [[6, 55], [52, 118]],
-      art: [[9, 40], [56, 90]],
+      'sim-main-1': [[0, 264], [12, 324], [34, 372], [52, 408], [76, 524], [76.01, 31], [90, 37]],
+      'sim-main-2': [[0, 172]],
+      collector: [[6, 220], [52, 472]],
+      art: [[9, 160], [56, 360]],
     },
+    models: { 'sim-main-2': 'claude-haiku-4-5' },
   },
   tour: {
     loop: 124,
-    context: { 'sim-main-1': [[0, 44], [40, 83], [62, 94], [100, 103], [116, 124], [116.01, 30], [124, 33]] },
+    context: { 'sim-main-1': [[0, 176], [40, 332], [62, 376], [100, 412], [116, 496], [116.01, 30], [124, 33]] },
     tracks: {
       fable: track([[0, 39], [12, 72], [24, 94], [28, 100], [40, 100], [40.01, 3], [124, 8]], { resets: [40], remain: 3.2 * DAY, rate: [[0, 0.6], [5, 1.6], [12, 8], [20, 12], [40, 0.3]] }),
       session: track([[0, 22], [44, 30], [46, 82], [52, 100], [62, 100], [62.01, 2], [124, 9]], { resets: [62], remain: 2.2 * HOUR, rate: [[0, 9], [44, 45], [62, 9]] }),
@@ -109,7 +111,7 @@ export const SCENARIO_INFO = Object.freeze({
   'weekly-cap': { label: 'Reactor meltdown', blurb: 'The weekly limit is reached: emergency power.' },
   generator: { label: 'Backup generator', blurb: 'Session limit reached with extra usage credits available.' },
   reset: { label: 'Reset and repair', blurb: 'Starts in full disaster, then each allowance resets.' },
-  context: { label: 'Short tempers', blurb: 'Contexts reach the 100k limit: agents turn angry at 80k, furious at 92k and raging once they are over it.' },
+  context: { label: 'Short tempers', blurb: 'Contexts reach their limit (400k on a 1M window, 200k on an older model): agents turn angry at 80 % of it, furious at 92 % and raging once they are over it.' },
 });
 
 /** Scenario names, default first. */
@@ -253,7 +255,7 @@ export function scenarioSnapshot(name, tSec, nowMs) {
   }));
   const busyMain = !!script.busy;
   agents.push(mk('sim-main-2', 'main', {
-    sessionId: 'sim-main-2', name: 'docs-site', project: 'docs-site', model: 'claude-sonnet-5-5',
+    sessionId: 'sim-main-2', name: 'docs-site', project: 'docs-site', model: script.models?.['sim-main-2'] ?? 'claude-sonnet-5-5',
     status: busyMain ? 'working' : 'waiting', activity: busyMain ? 'code' : 'idle', task: 'Update the documentation site',
     startedAt: startMs - 3 * HOUR, lastActiveAt: busyMain ? now : now - 14 * 60_000, workedSec: 5200, weight: 0.8,
   }));

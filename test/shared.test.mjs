@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { estimateRate, projectLimit, heatOf, smokeOf, smokeStage, formatDuration, formatCountdown, formatTokens } from '../src/shared/forecast.mjs';
-import { contextPct, angerStage, ANGER_WORD } from '../src/shared/context.mjs';
-import { CONTEXT_LIMIT_TOKENS } from '../src/shared/contract.mjs';
+import { contextWindowOf, contextLimitOf, contextPct, angerStage, ANGER_WORD } from '../src/shared/context.mjs';
+import { CONTEXT_WINDOW_1M, CONTEXT_WINDOW_200K, CONTEXT_LIMIT_1M } from '../src/shared/contract.mjs';
 import { derive, diffStates, speedOf } from '../src/shared/derive.mjs';
 import { scenarioSnapshot, SCENARIOS, SCENARIO_INFO } from '../src/shared/scenarios.mjs';
 import { modelKeyOf, modelDef } from '../src/shared/models.mjs';
@@ -334,44 +334,75 @@ test('derive: a session or a week projected to run out smokes from the central r
 
 // ───────────────────────────── context and temper ─────────────────────────────
 
-test('context: the limit is 100k, and the temper rises at 80 %, 92 % and once it is exceeded', () => {
-  assert.equal(CONTEXT_LIMIT_TOKENS, 100_000);
-  assert.deepEqual([0, 50_000, 100_000, 250_000].map(contextPct), [0, 50, 100, 250]);
-  assert.deepEqual([null, undefined, NaN, -5].map(contextPct), [null, null, null, null]);
-  assert.deepEqual([0, 60_000, 79_999].map(angerStage), [0, 0, 0], 'calm below 80k');
-  assert.deepEqual([80_000, 85_000, 91_999].map(angerStage), [1, 1, 1], 'angry from 80k');
-  assert.deepEqual([92_000, 99_000, 100_000].map(angerStage), [2, 2, 2], 'furious from 92k up to the limit itself');
-  assert.deepEqual([100_001, 157_000, 900_000].map(angerStage), [3, 3, 3], 'raging once it exceeds 100k');
-  assert.deepEqual([null, undefined, NaN].map(angerStage), [0, 0, 0], 'not known: calm');
+test('context: the window follows the model, and the limit follows the window', () => {
+  assert.deepEqual([CONTEXT_WINDOW_1M, CONTEXT_WINDOW_200K, CONTEXT_LIMIT_1M], [1_000_000, 200_000, 400_000]);
+  const large = [
+    'claude-fable-5-2', 'claude-fable-5-1', 'claude-fable-5', 'claude-mythos-5-2', 'claude-mythos-preview',
+    'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7',
+    'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-haiku-5-5', 'Opus 4.8', 'us.anthropic.claude-opus-4-7-v1:0',
+  ];
+  const small = [
+    'claude-opus-4-6', 'claude-sonnet-4-6', 'claude-haiku-4-5', 'claude-haiku-4-5-20251001',
+    'claude-opus-4-5-20251101', 'claude-opus-4-1-20250805', 'claude-opus-4-20250514', 'claude-sonnet-4-20250514',
+    'claude-sonnet-4-5-20250929', 'claude-sonnet-4@20250514', 'claude-3-7-sonnet-20250219', 'claude-3-5-haiku-20241022',
+    'claude-3-opus-20240229', 'us.anthropic.claude-opus-4-6-v1:0', 'Sonnet 4.6',
+  ];
+  for (const m of large) assert.deepEqual([contextWindowOf(m), contextLimitOf(m)], [1_000_000, 400_000], m);
+  for (const m of small) assert.deepEqual([contextWindowOf(m), contextLimitOf(m)], [200_000, 200_000], m);
+  // asked for by name, an alias of the current model, or a name nobody knows
+  for (const m of ['claude-opus-4-6[1m]', 'sonnet[1m]', 'opus', 'sonnet', 'haiku', 'opusplan', 'claude-nova-1', '', null, undefined]) {
+    assert.equal(contextWindowOf(m), 1_000_000, String(m));
+  }
+  // holding more than 200k proves the large window, whatever the name says
+  assert.deepEqual([150_000, 200_000, 200_001, 600_000].map((c) => contextLimitOf('claude-sonnet-4-6', c)), [200_000, 200_000, 400_000, 400_000]);
+});
+
+test('context: the temper rises at 80 % and 92 % of the limit and once it is exceeded', () => {
+  assert.deepEqual([0, 200_000, 400_000, 1_000_000].map((c) => contextPct(c, 400_000)), [0, 50, 100, 250]);
+  assert.deepEqual([null, undefined, NaN, -5].map((c) => contextPct(c, 400_000)), [null, null, null, null]);
+  assert.equal(contextPct(50_000, undefined), null);
+  const on = (limit) => (c) => angerStage(c, limit);
+  // a 1M window: the limit is 400k
+  assert.deepEqual([0, 250_000, 319_999].map(on(400_000)), [0, 0, 0], 'calm below 320k');
+  assert.deepEqual([320_000, 350_000, 367_999].map(on(400_000)), [1, 1, 1], 'angry from 320k');
+  assert.deepEqual([368_000, 390_000, 400_000].map(on(400_000)), [2, 2, 2], 'furious from 368k up to the limit itself');
+  assert.deepEqual([400_001, 581_000, 967_000].map(on(400_000)), [3, 3, 3], 'raging once it exceeds 400k');
+  // a 200k window: the limit is the window
+  assert.deepEqual([100_000, 159_999, 160_000, 183_999, 184_000, 200_000].map(on(200_000)), [0, 0, 1, 1, 2, 2]);
+  assert.deepEqual([null, undefined, NaN].map(on(400_000)), [0, 0, 0], 'not known: calm');
   assert.deepEqual(ANGER_WORD, ['calm', 'angry', 'furious', 'raging']);
 });
 
-test('derive: an agent gets angry as its context nears 100k, and rages once it is over', () => {
+test('derive: an agent gets angry as its context nears the limit of its model, and rages once it is over', () => {
   const agent = (o) => ({ sessionId: o.id, parentId: null, kind: 'main', name: o.id, model: 'claude-sonnet-5-5', modelKey: 'sonnet', status: 'working', activity: 'code', startedAt: NOW - 5 * HOUR, lastActiveAt: NOW, ...o });
   const models = ['sonnet', 'fable'].map((key) => ({ key, label: key, design: key, style: {}, tokens: {}, rate: {}, activeAgents: 0 }));
   const rows = [{ id: 'model:fable', scope: 'model', modelKey: 'fable', label: 'Fable weekly', percent: 100, resetsAt: NOW + DAY, ratePctPerHour: 0 }];
   const stateOf = (agents) => derive({ v: 1, at: NOW, source: 'live', limits: { at: NOW, stale: false, rows }, models, agents }, { now: NOW });
   const s = stateOf([
     agent({ id: 'fresh' }),                                                   // context not known yet
-    agent({ id: 'small', context: 60_000 }),
-    agent({ id: 'angry', context: 85_000 }),
-    agent({ id: 'furious', context: 95_000 }),
-    agent({ id: 'raging', context: 157_000 }),
-    agent({ id: 'old-model', context: 85_000, model: 'claude-haiku-4-5' }),   // the limit is the same for every model
-    agent({ id: 'waits', context: 95_000, status: 'waiting', activity: 'idle', lastActiveAt: NOW - 10 * MIN }),
-    agent({ id: 'sleeps', context: 157_000, status: 'waiting', activity: 'idle', lastActiveAt: NOW - 2 * HOUR }),
-    agent({ id: 'burning', context: 157_000, model: 'claude-fable-5-2', modelKey: 'fable' }),
+    agent({ id: 'small', context: 170_000 }),
+    agent({ id: 'angry', context: 340_000 }),
+    agent({ id: 'furious', context: 380_000 }),
+    agent({ id: 'raging', context: 581_000 }),
+    // an older model has a 200k window: what 'small' does not notice wears on this one
+    agent({ id: 'old-model', context: 170_000, model: 'claude-haiku-4-5', modelKey: 'haiku' }),
+    agent({ id: 'old-furious', context: 190_000, model: 'claude-haiku-4-5', modelKey: 'haiku' }),
+    agent({ id: 'waits', context: 380_000, status: 'waiting', activity: 'idle', lastActiveAt: NOW - 10 * MIN }),
+    agent({ id: 'sleeps', context: 581_000, status: 'waiting', activity: 'idle', lastActiveAt: NOW - 2 * HOUR }),
+    agent({ id: 'burning', context: 581_000, model: 'claude-fable-5-2', modelKey: 'fable' }),
     agent({ id: 'boss', context: 20_000 }),
-    agent({ id: 'boss:done', sessionId: 'boss', parentId: 'boss', kind: 'sub', context: 157_000, status: 'done', finishedAt: NOW }),
+    agent({ id: 'boss:done', sessionId: 'boss', parentId: 'boss', kind: 'sub', context: 581_000, status: 'done', finishedAt: NOW }),
   ]);
   const by = Object.fromEntries(s.residents.map((r) => [r.id, r]));
   const look = (id) => [by[id].mood, by[id].angerStage];
-  assert.deepEqual([by.fresh.context, ...look('fresh')], [null, 'focused', 0]);
+  const budget = (id) => [by[id].contextWindow, by[id].contextLimit];
+  assert.deepEqual([by.fresh.context, ...look('fresh'), ...budget('fresh')], [null, 'focused', 0, 1_000_000, 400_000]);
   assert.deepEqual(look('small'), ['focused', 0]);
   assert.deepEqual(look('angry'), ['angry', 1]);
   assert.deepEqual(look('furious'), ['angry', 2]);
-  assert.deepEqual([...look('raging'), by.raging.context], ['angry', 3, 157_000]);
-  assert.deepEqual(look('old-model'), ['angry', 1]);
+  assert.deepEqual([...look('raging'), by.raging.context, ...budget('raging')], ['angry', 3, 581_000, 1_000_000, 400_000]);
+  assert.deepEqual([...look('old-model'), ...budget('old-model')], ['angry', 1, 200_000, 200_000]);
+  assert.deepEqual(look('old-furious'), ['angry', 2]);
   // waiting at the console it is too cross to doze off; asleep in the lounge it does not show
   assert.deepEqual([by.waits.place, by.waits.icon, ...look('waits')], ['control', 'wait', 'angry', 2]);
   assert.deepEqual([by.sleeps.place, by.sleeps.icon, ...look('sleeps')], ['lounge', 'zzz', 'sleepy', 3]);
@@ -384,20 +415,22 @@ test('derive: an agent gets angry as its context nears 100k, and rages once it i
   assert.deepEqual(alerts.sort(), [
     ['agent:burning:context:3', 'warn', 'burning'],
     ['agent:furious:context:2', 'info', 'furious'],
+    ['agent:old-furious:context:2', 'info', 'old-furious'],
     ['agent:raging:context:3', 'warn', 'raging'],
     ['agent:waits:context:2', 'info', 'waits'],
   ]);
-  assert.equal(s.alerts.find((a) => a.id === 'agent:raging:context:3').text, 'raging is raging: its context is over the limit (157k of 100k tokens)');
-  assert.equal(s.alerts.find((a) => a.id === 'agent:furious:context:2').text, 'furious is furious: its context is almost at the limit (95k of 100k tokens)');
+  assert.equal(s.alerts.find((a) => a.id === 'agent:raging:context:3').text, 'raging is raging: its context is over the limit (581k of 400k tokens)');
+  assert.equal(s.alerts.find((a) => a.id === 'agent:furious:context:2').text, 'furious is furious: its context is almost at the limit (380k of 400k tokens)');
+  assert.equal(s.alerts.find((a) => a.id === 'agent:old-furious:context:2').text, 'old-furious is furious: its context is almost at the limit (190k of 200k tokens)');
 
   // events: each higher stage once; calming down (a compaction) is no event
   const grown = (context) => stateOf([agent({ id: 'a', context })]);
   const angrier = (from, to) => diffStates(grown(from), grown(to)).filter((e) => e.type === 'agent_angrier');
-  assert.deepEqual(angrier(60_000, 85_000), [{ type: 'agent_angrier', id: 'a', stage: 1 }]);
-  assert.deepEqual(angrier(85_000, 88_000), []);
-  assert.deepEqual(angrier(85_000, 130_000), [{ type: 'agent_angrier', id: 'a', stage: 3 }]);
-  assert.deepEqual(angrier(130_000, 30_000), []);
-  assert.deepEqual(diffStates(null, grown(130_000)).map((e) => e.type), ['agent_arrived'], 'arriving angry is not news');
+  assert.deepEqual(angrier(240_000, 340_000), [{ type: 'agent_angrier', id: 'a', stage: 1 }]);
+  assert.deepEqual(angrier(340_000, 352_000), []);
+  assert.deepEqual(angrier(340_000, 520_000), [{ type: 'agent_angrier', id: 'a', stage: 3 }]);
+  assert.deepEqual(angrier(520_000, 30_000), []);
+  assert.deepEqual(diffStates(null, grown(520_000)).map((e) => e.type), ['agent_arrived'], 'arriving angry is not news');
 });
 
 test('the simulation fills contexts: tempers rise in "context" and in the tour, and nowhere else', () => {
@@ -407,9 +440,12 @@ test('the simulation fills contexts: tempers rise in "context" and in the tour, 
   }
   assert.deepEqual([5, 20, 40, 70, 80].map((t) => stages('context', t)['shelter-dev']), [0, 1, 2, 3, 0], 'the foreman nears the limit, goes over it, and is compacted');
   assert.equal(stages('context', 50)['Implement telemetry collector'], 3, 'a long-running subagent gets there too');
-  assert.equal(stages('context', 50)['docs-site'], 1, 'and the docs session sits just under the limit');
+  // the docs session runs an older model there: 172k is close to the limit of a 200k window
+  const docs = (name) => derive(scenarioSnapshot(name, 50, NOW)).residents.find((r) => r.name === 'docs-site');
+  assert.deepEqual([docs('context').model, docs('context').context, docs('context').contextLimit, docs('context').angerStage], ['claude-haiku-4-5', 172_000, 200_000, 1]);
+  assert.deepEqual([docs('calm').model, docs('calm').contextLimit], ['claude-sonnet-5-5', 400_000]);
   assert.deepEqual([20, 50, 70, 110, 120].map((t) => stages('tour', t)['shelter-dev']), [0, 1, 2, 3, 0]);
-  assert.ok(scenarioSnapshot('context', 70, NOW).agents[0].context > 100_000);
+  assert.ok(scenarioSnapshot('context', 70, NOW).agents[0].context > 400_000);
 });
 
 test('formatters', () => {

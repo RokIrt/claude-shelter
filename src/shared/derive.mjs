@@ -1,7 +1,6 @@
 // Snapshot -> ShelterState, and ShelterState pairs -> ShelterEvents. Pure, isomorphic.
 import { projectLimit, heatOf, smokeOf, smokeStage, formatDuration, formatTokens } from './forecast.mjs';
-import { angerStage } from './context.mjs';
-import { CONTEXT_LIMIT_TOKENS } from './contract.mjs';
+import { angerStage, contextWindowOf, contextLimitOf } from './context.mjs';
 import { zeroRate, zeroTokens } from './models.mjs';
 import { normalizeQuestion } from './question.mjs';
 
@@ -161,7 +160,9 @@ export function derive(snap, opts = {}) {
     // waiting at the console (too cross to doze off there). Not while something bigger is
     // going on (its machine is down), and not once its session sleeps in the lounge.
     const context = Number.isFinite(a.context) && a.context >= 0 ? Math.round(a.context) : null;
-    const anger = a.status === 'done' ? 0 : angerStage(context);
+    // How much is too much depends on the window of its model.
+    const contextWindow = contextWindowOf(a.model, context), contextLimit = contextLimitOf(a.model, context);
+    const anger = a.status === 'done' ? 0 : angerStage(context, contextLimit);
     if (anger > 0 && !blocked && !stale) {
       mood = 'angry';
       if (icon === 'zzz') icon = 'wait';
@@ -173,7 +174,7 @@ export function derive(snap, opts = {}) {
       parentId: a.parentId ?? null, parentName: parent?.name ?? null,
       model: a.model, modelKey: a.modelKey, place, status: a.status, activity: a.activity,
       station: STATION[role], icon, mood, blocked, stale,
-      context, angerStage: anger,
+      context, contextWindow, contextLimit, angerStage: anger,
       tool: a.tool ?? null, task: a.task ?? null, question,
       startedAt: a.startedAt, lastActiveAt: a.lastActiveAt,
       tokens: a.tokens ?? zeroTokens(), rate: a.rate ?? zeroRate(),
@@ -242,7 +243,7 @@ function buildAlerts(state, views) {
   // lounge can wait.
   for (const r of state.residents) {
     if (!(r.angerStage >= 2) || r.stale || r.status === 'done') continue;
-    const full = `${formatTokens(r.context)} of ${formatTokens(CONTEXT_LIMIT_TOKENS)} tokens`;
+    const full = `${formatTokens(r.context)} of ${formatTokens(r.contextLimit)} tokens`;
     out.push(r.angerStage >= 3
       ? { id: `agent:${r.id}:context:3`, level: 'warn', scope: 'agent', modelKey: null, agentId: r.id, text: `${r.name} is raging: its context is over the limit (${full})` }
       : { id: `agent:${r.id}:context:2`, level: 'info', scope: 'agent', modelKey: null, agentId: r.id, text: `${r.name} is furious: its context is almost at the limit (${full})` });

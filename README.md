@@ -20,7 +20,14 @@ Claude Shelter turns it into something you can watch. It opens a small window sh
 - **A staff bus runs on the surface.** New robots arrive on it and walk into the hatch house above the elevator; robots that have clocked off wait in the hatch house until three have gathered, then a bus takes them away. Up there, day and night take turns every 20 minutes.
 - **A question pops up in a speech bubble.** When an agent asks you something (a multiple-choice question in Claude Code), a comic-strip bubble appears over its head; click it to read the question and its options. With the question hook installed (below) you can answer right there.
 - **Work is visible.** Crates (what Claude reads) roll in on the belts, packages (what Claude writes) roll out, and the busier a machine is, the faster it runs.
-- **A full head makes a short temper.** Every agent has a context limit of 100k tokens. At 80k its robot turns **angry**: a scowl and a red anger mark by its head. At 92k it is **furious** (gritted teeth, steam from its head), and once it is over 100k it is **raging** (red screen, shouting, trembling) and the shelter raises a warning. Compact or clear the conversation and it is calm again.
+- **A full head makes a short temper.** Every agent has a context limit that follows the context window of its model: 400k tokens on a model with a 1M window (where Claude Code compacts a conversation by default), the whole window on an older model with 200k. At 80 % of its limit the robot turns **angry**: a scowl and a red anger mark by its head. At 92 % it is **furious** (gritted teeth, steam from its head), and once it is over the limit it is **raging** (red screen, shouting, trembling) and the shelter raises a warning. Compact or clear the conversation and it is calm again.
+
+  | Model's context window | Models | Limit | Angry | Furious | Raging |
+  |---|---|---|---|---|---|
+  | 1M | Fable, Mythos, Opus 4.7 and later, Sonnet 5 and later, Haiku 5.5, any `[1m]` variant, unknown models | 400k | 320k | 368k | over 400k |
+  | 200k | Opus 4.6 and earlier, Sonnet 4.6 and earlier, Haiku 4.5 and earlier | 200k | 160k | 184k | (the window is full) |
+
+  An agent holding more than 200k is on a 1M window whatever its model is called. The limit is Claude Code's default, not your own setting: if you raised the auto-compact window (`/autocompact 1M`), your agents can grow past 400k, and they rage about it.
 
 ### Your usage limits become the drama
 

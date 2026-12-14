@@ -734,6 +734,7 @@ export function createUI({ root, actions }) {
     rows.push(
       row('status', 'Status', gone ? 'Left the shelter' : `${st}${r.blocked ? ' · blocked' : ''}${r.stale ? ' · stale: no activity for over an hour' : ''} · mood: ${T.moodWord(r)}`, gone || r.stale ? 'dim' : r.blocked ? 'bad' : stTone),
       row('ctx', 'Context', T.contextText(r), r.context == null ? 'dim' : T.STAGE_TONE[r.angerStage]),
+      row('ctxlim', 'Context limit', T.contextLimitText(r)),
       row('proj', 'Project', r.project ?? '--'),
       row('run', 'Running for', T.elapsed(now - r.startedAt)),
       row('last', 'Last active', r.status === 'working' && !r.stale && !gone ? 'now' : `${T.elapsed(now - r.lastActiveAt)} ago`),
