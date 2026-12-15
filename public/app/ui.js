@@ -755,11 +755,14 @@ export function createUI({ root, actions }) {
     };
   }
 
+  const SMOKE_WHAT = { session: 'the session allowance', weekly: 'the weekly allowance' };
+
   function machineView(s, key) {
     const m = s.machines.find((x) => x.modelKey === key);
     if (!m) return { kind: 'Machine', title: cap(key), note: 'This machine is not in the shelter right now.', noteTone: 'dim', rows: [], tag: cap(key) };
     let [chip, long, tone] = MACHINE_STATUS[m.status] ?? [m.status, m.status, undefined];
-    const smoke = T.smokeText(m.smoke);
+    // Its own allowance, or a shared one that an agent here is spending.
+    const smoke = T.smokeText(m.smoke, SMOKE_WHAT[m.smokeFrom]);
     // Smoke is news of its own while the machine otherwise looks fine.
     if (smoke && (m.status === 'running' || m.status === 'idle')) { chip = 'Smoking'; tone = 'warn'; }
     const rows = [row('status', 'Status', long, tone)];

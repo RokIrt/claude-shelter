@@ -299,10 +299,26 @@ test('derive: a session or a week projected to run out smokes from the central r
   const s = at('session-warn', 20);
   assert.equal(s.reactor.smokeFrom, 'session');
   assert.equal(s.reactor.status, 'ok', 'the week itself is fine');
-  assert.ok(s.machines.every((m) => m.smoke === 0), 'machines without a limit of their own do not smoke for the session');
+  // ... and so does every machine an agent is on, for that is where the session is spent
+  const inUse = (st, m) => st.residents.some((r) => r.modelKey === m.modelKey && r.status !== 'done' && !r.stale);
+  const busy = s.machines.filter((m) => inUse(s, m)), idle = s.machines.filter((m) => !inUse(s, m));
+  assert.ok(busy.length > 0);
+  for (const m of busy) assert.deepEqual([m.smoke, m.smokeFrom], [s.reactor.smoke, 'session'], `${m.modelKey} has an agent: it smokes for the session`);
+  for (const m of idle) assert.deepEqual([m.smoke, m.smokeFrom], [0, null], `${m.modelKey} has no agent: it does not`);
+  {
+    const snap = scenarioSnapshot('session-warn', 20, NOW + 20_000);
+    const key = snap.agents[0].modelKey;
+    snap.agents = snap.agents.filter((a) => a.modelKey !== key);
+    const none = derive(snap, { now: NOW + 20_000 }).machines.find((m) => m.modelKey === key);
+    assert.deepEqual([none.smoke, none.smokeFrom], [0, null], 'once its agents are gone it stops');
+  }
+  // that is the reactor's news, not the machine's: no machine_smoking for a shared allowance
+  for (let t = 0.25; t < 40; t += 0.25) {
+    assert.deepEqual(diffStates(at('session-warn', t - 0.25), at('session-warn', t)).filter((e) => e.type === 'machine_smoking'), []);
+  }
   // a model with its own limit smokes at its machine, not at the reactor
   const m = at('model-warn', 26);
-  assert.deepEqual([m.reactor.smoke, m.machines.find((x) => x.modelKey === 'fable').smoke > 0], [0, true]);
+  assert.deepEqual([m.reactor.smoke, m.machines.find((x) => x.modelKey === 'fable').smoke > 0, m.machines.find((x) => x.modelKey === 'fable').smokeFrom], [0, true, 'model']);
   // the week is the reactor's own allowance: it smokes for that too, and the worse of the two is named
   const snap = scenarioSnapshot('session-warn', 5, NOW);
   Object.assign(snap.limits.rows.find((r) => r.id === 'weekly'), { percent: 60, ratePctPerHour: 1 });   // 40 hours left of 77

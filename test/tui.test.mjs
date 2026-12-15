@@ -136,7 +136,11 @@ test('a smoking machine and agents in a temper are marked', () => {
   // the session is projected to run out: its row says so, until the switchboard strains
   assert.match(view('session-warn', 5), /Session .*44% SMOKE/);
   assert.match(view('session-warn', 34), /Session .*88% STRAIN/);
-  assert.doesNotMatch(view('session-warn', 34), /SMOKE/);
+  assert.doesNotMatch(view('session-warn', 34), /Session .*SMOKE/);
+  // ... and so does every machine an agent is on, for that is where the session is spent
+  assert.match(view('session-warn', 5), /Fable .*SMOKE/);
+  assert.match(view('session-warn', 5), /Opus .*idle/, 'no agent on Opus yet: it does not smoke');
+  assert.match(view('session-warn', 34), /Opus .*SMOKE/, 'a reviewer is on it now');
   const tempers = view('context', 66, 100, 44);
   assert.match(tempers, /@# shelter-dev/, 'the raging foreman carries the mark at its machine');
   assert.match(tempers, /shelter-dev is raging: its context is over the limit \(476k of 400k tokens\)/);

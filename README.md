@@ -36,7 +36,7 @@ Claude plans come with usage limits. Instead of a dry percentage, the shelter sh
 | What happens to your usage | What happens in the shelter |
 |---|---|
 | A model's limit is projected to run out before its reset | That machine starts to smoke: a wisp at first, then thick columns and smoke pooling under the ceiling as the end comes nearer |
-| Your session limit (or the weekly one) is projected to run out before its reset | The central reactor starts to smoke, the same way |
+| Your session limit (or the weekly one) is projected to run out before its reset | The central reactor starts to smoke, the same way, and so does every machine an agent is using |
 | A model's own limit is getting close | That machine runs hot and starts to steam |
 | A model's limit is used up | That machine catches fire, and the other machines keep going |
 | Your 5-hour session limit is used up | The switchboard trips; amber emergency lights and a countdown to the reset |

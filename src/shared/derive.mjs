@@ -108,6 +108,11 @@ export function derive(snap, opts = {}) {
   const active = (a) => a.status === 'working' && !staleIds.has(a.id);
 
   const models = (Array.isArray(snap.models) ? snap.models : []).filter((m) => m && typeof m.key === 'string');
+  // The shared allowances, projected to be used up before their reset: the central reactor
+  // smokes for them, and so does every machine an agent is using, for that is where it is spent.
+  const sessionSmoke = smokeOf(session), weeklySmoke = smokeOf(weekly);
+  const sharedSmoke = Math.max(sessionSmoke, weeklySmoke);
+  const sharedFrom = sharedSmoke > 0 ? (sessionSmoke >= weeklySmoke ? 'session' : 'weekly') : null;
   const machines = models.map((m) => {
     const limit = modelLimit.get(m.key) ?? null;
     const working = agents.filter((a) => a.modelKey === m.key && active(a)).length;
@@ -119,11 +124,17 @@ export function derive(snap, opts = {}) {
     else if (working > 0 || (m.rate?.output ?? 0) > 0) status = 'running';
     else status = 'idle';
     const powered = status === 'idle' || status === 'running' || status === 'hot';
+    // Projected to be used up before the reset: it smokes. A dead machine does not. Its own
+    // allowance, or a shared one while an agent is on this model (not one that has finished
+    // or whose session sleeps); the worse of the two.
+    const own = powered ? smokeOf(limit) : 0;
+    const inUse = agents.some((a) => a.modelKey === m.key && a.status !== 'done' && !staleIds.has(a.id));
+    const shared = powered && inUse ? sharedSmoke : 0;
     return {
       modelKey: m.key, label: m.label, design: m.design, style: m.style,
       limit, heat, status, powered,
-      // Projected to be used up before the reset: it smokes. A dead machine does not.
-      smoke: powered ? smokeOf(limit) : 0,
+      smoke: Math.max(own, shared),
+      smokeFrom: own > 0 && own >= shared ? 'model' : shared > 0 ? sharedFrom : null,
       speed: powered ? speedOf(m.rate, working) : 0,
       rate: m.rate ?? zeroRate(), tokens: m.tokens ?? zeroTokens(),
       residentIds: [],
@@ -187,10 +198,6 @@ export function derive(snap, opts = {}) {
     for (const k of Object.keys(tokens)) tokens[k] += m.tokens?.[k] ?? 0;
   }
   const workingTotal = agents.filter((a) => a.status === 'working').length;
-  // The shared allowances have no machine of their own to smoke from: when the session (or
-  // the week) is projected to be used up before its reset, the central reactor smokes.
-  const sessionSmoke = smokeOf(session), weeklySmoke = smokeOf(weekly);
-  const reactorSmoke = Math.max(sessionSmoke, weeklySmoke);
 
   const state = {
     now, source: snap.source ?? 'live', scenario: snap.scenario ?? null, whatIf,
@@ -203,8 +210,8 @@ export function derive(snap, opts = {}) {
       limit: weekly,
       heat: heatOf(weekly),
       status: weekly?.level === 'exhausted' ? 'meltdown' : weekly?.level === 'critical' ? 'critical' : weekly?.level === 'warn' ? 'hot' : 'ok',
-      smoke: reactorSmoke,
-      smokeFrom: reactorSmoke > 0 ? (sessionSmoke >= weeklySmoke ? 'session' : 'weekly') : null,
+      smoke: sharedSmoke,
+      smokeFrom: sharedFrom,
       speed: mainsDown && power === 'emergency' ? 0 : Math.max(0.2, speedOf(rate, workingTotal)),
     },
     generator, power, residents,
@@ -309,11 +316,12 @@ export function diffStates(prev, next) {
     if (v.level === 'exhausted' && p.level !== 'exhausted') events.push({ type: 'limit_reached', ...ref });
     else if ((v.level === 'warn' || v.level === 'critical') && p.level === 'ok') events.push({ type: 'limit_warning', ...ref });
   }
-  // Smoke that starts or thickens. Judged by the allowance, so a machine that was only
-  // switched off for a while (pit stop) does not announce the same smoke again.
+  // Smoke that starts or thickens. Judged by the machine's own allowance, so a machine that was
+  // only switched off for a while (pit stop) does not announce the same smoke again; smoke for
+  // a shared allowance is the reactor's news (and an agent sitting down at a machine is no news).
   const smoked = new Map(prev.machines.map((m) => [m.modelKey, smokeStage(smokeOf(m.limit))]));
   for (const m of next.machines) {
-    const stage = smokeStage(m.smoke);
+    const stage = m.powered ? smokeStage(smokeOf(m.limit)) : 0;
     if (stage > (smoked.get(m.modelKey) ?? Infinity)) events.push({ type: 'machine_smoking', modelKey: m.modelKey, stage });
   }
   const reactorStage = smokeStage(next.reactor.smoke);

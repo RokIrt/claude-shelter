@@ -153,10 +153,13 @@ export const CONTEXT_LIMIT_1M = 400_000;
  * @property {{accent:number, accent2:number, variant:number}} style
  * @property {LimitView|null} limit      null: the plan reports no allowance of its own for this model
  * @property {number} heat               0..1 (0 when limit is null)
- * @property {number} smoke              0..1: its allowance is projected to be used up before the reset,
- *                                       so it smokes, thicker the closer that is (stages: forecast.smokeStage).
- *                                       0 when it reaches the reset, has no allowance of its own, or is
- *                                       not powered (a machine on fire has its own smoke)
+ * @property {number} smoke              0..1: an allowance it draws on is projected to be used up before
+ *                                       the reset, so it smokes, thicker the closer that is (stages:
+ *                                       forecast.smokeStage). Its own allowance, or the session's or the
+ *                                       week's while an agent is on this model (not done, not asleep):
+ *                                       the worse of them. 0 when none runs out, or when it is not
+ *                                       powered (a machine on fire has its own smoke)
+ * @property {'model'|'session'|'weekly'|null} smokeFrom   whose allowance it smokes for (null without smoke)
  * @property {'idle'|'running'|'hot'|'fire'|'pitstop'|'emergency'} status
  * @property {boolean} powered           status is idle | running | hot
  * @property {number} speed              0..1 work rate from token throughput
@@ -261,7 +264,7 @@ export const CONTEXT_LIMIT_1M = 400_000;
  *   {type:'agent_stopped', id:string} |                       it was working and now waits for the user
  *                                                             (one that stopped to ask is agent_asked alone)
  *   {type:'agent_angrier', id:string, stage:1|2|3} |          its context grew into a higher anger stage
- *   {type:'machine_smoking', modelKey:string, stage:1|2|3} |  a machine began to smoke, or smokes more
+ *   {type:'machine_smoking', modelKey:string, stage:1|2|3} |  a machine began to smoke for its own allowance, or smokes more
  *   {type:'reactor_smoking', scope:'session'|'weekly', stage:1|2|3} |  so did the central reactor
  *   {type:'limit_warning', scope:'model'|'session'|'weekly', modelKey:string|null} |
  *   {type:'limit_reached', scope:'model'|'session'|'weekly', modelKey:string|null} |

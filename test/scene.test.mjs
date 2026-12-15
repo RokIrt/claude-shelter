@@ -234,10 +234,12 @@ test('a session projected to run out smokes from the central reactor, more with 
         const fb = smoking.render(), ref = calm.render();
         n += smokePx(fb, L.reactor); base += smokePx(ref, L.reactor);
         onPlate += smokePx(fb, { x: L.reactor.x + R_PLATE.x, y: L.reactor.y + R_PLATE.y, w: R_PLATE.w, h: plateH(R_PLATE.lines) });
-        for (const rm of L.rooms) if (rm.kind === 'machine') elsewhere += smokePx(fb, rm) - smokePx(ref, rm);
+        // A machine no agent is on does not smoke for the session.
+        const idle = smoking.state.machines.filter((m) => !smoking.state.residents.some((r) => r.modelKey === m.modelKey && r.status !== 'done' && !r.stale));
+        for (const m of idle) elsewhere += smokePx(fb, L.byId[`machine:${m.modelKey}`]) - smokePx(ref, L.byId[`machine:${m.modelKey}`]);
       }
       assert.equal(onPlate, 0, `${layout}@${at}: smoke over the reactor's gauge plate`);
-      assert.equal(elsewhere, 0, `${layout}@${at}: no model machine smokes for the session`);
+      assert.equal(elsewhere, 0, `${layout}@${at}: no idle machine smokes for the session`);
       seen.push(n - base);
       assert.equal(smokeStage(smoking.state.reactor.smoke), seen.length);
     }
