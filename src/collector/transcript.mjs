@@ -82,6 +82,7 @@ export class TranscriptStats {
     this.spawned = new Set();     // tool_use ids of agent-spawning calls made by this agent
     this.question = null;         // open AskUserQuestion (shared/question.mjs), until it is answered
     this.questionMsg = null;      // message id that asked it
+    this.failed = false;          // the latest reply is an API error (a limit hit, say), not the model's
   }
 
   /** Feed one raw JSONL line. Malformed and irrelevant lines are ignored. */
@@ -117,6 +118,7 @@ export class TranscriptStats {
     if (this.main && entry.isSidechain === true) return;
     const msg = entry.message;
     if (!msg || typeof msg !== 'object') return;
+    this.failed = entry.isApiErrorMessage === true;
     if (typeof msg.model !== 'string' || !msg.model || msg.model === SYNTHETIC) return;
 
     const ts = Date.parse(entry.timestamp);

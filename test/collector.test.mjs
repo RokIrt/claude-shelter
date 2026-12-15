@@ -624,6 +624,104 @@ test('agents: reviewers review, and nested subagents point at their spawner', (t
   assert.deepEqual([helper.parentId, helper.activity, helper.tool], [`${SESSION}:lead`, 'review', 'Edit']);
 });
 
+/** A Workflow run on disk: its agents' folder, its journal, and the state file written at its end. */
+function workflowRun(fx, runId = 'wf_1c1674dc-526') {
+  const dir = path.join(fx.subDir(), 'workflows', runId);
+  const stateFile = path.join(path.dirname(fx.subDir()), 'workflows', `${runId}.json`);
+  const journal = path.join(dir, 'journal.jsonl');
+  fx.append(journal, { type: 'launched' });
+  return {
+    /** Starts an agent; its meta file is written once and never says `finished`. */
+    agent(agentId, label, ...entries) {
+      const meta = path.join(dir, `agent-${agentId}.meta.json`);
+      fs.writeFileSync(meta, JSON.stringify({ agentType: 'workflow-subagent', description: label, spawnDepth: 1, model: 'claude-opus-5-5', inWorkflowRun: true }));
+      fs.utimesSync(meta, fx.t / 1000, fx.t / 1000);
+      fx.append(journal, { type: 'started', key: `v2:${agentId}`, agentId, label, phase: 'Analyse' });
+      const file = path.join(dir, `agent-${agentId}.jsonl`);
+      fx.append(file, ...entries);
+      return file;
+    },
+    result: (agentId) => fx.append(journal, { type: 'result', key: `v2:${agentId}`, agentId, result: { ok: true } }),
+    end() {
+      fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+      fs.writeFileSync(stateFile, JSON.stringify({ runId, status: 'completed' }));
+      fs.utimesSync(stateFile, fx.t / 1000, fx.t / 1000);
+    },
+  };
+}
+const apiError = (at) => ({ ...assistant({ at, model: '<synthetic>', sidechain: true, block: { type: 'text', text: "You've hit your 5-hour limit" } }), isApiErrorMessage: true });
+const shown = (agents) => agents.slice(1).map((a) => [a.name, a.status]);
+
+test('agents: the agents of a workflow run are listed, and leave when they hand in their result', (t) => {
+  const fx = fixture(t);
+  fx.session();
+  fx.append(fx.transcript(), assistant({ at: T0 - MIN, block: toolUse('Workflow') }));
+  const run = workflowRun(fx);
+  run.agent('a1', 'analyse:47579', assistant({ at: T0 - 2_000, model: 'claude-opus-5-5', sidechain: true, block: toolUse('Bash') }));
+  run.agent('a2', 'analyse:47580', assistant({ at: T0 - 1_000, model: 'claude-opus-5-5', sidechain: true, block: toolUse('Read') }));
+  const tracker = fx.tracker();
+  const [, a1, a2] = tracker.update(fx.now());
+  assert.deepEqual([a1.id, a1.parentId, a1.kind, a1.name, a1.status, a1.activity, a1.modelKey],
+    [`${SESSION}:a1`, SESSION, 'sub', 'analyse:47579', 'working', 'shell', 'opus']);
+  assert.deepEqual([a2.name, a2.status, a2.activity], ['analyse:47580', 'working', 'research']);
+
+  fx.t += 5_000;
+  run.result('a1');
+  assert.deepEqual(shown(tracker.update(fx.now())), [['analyse:47579', 'done'], ['analyse:47580', 'working']]);
+  fx.t += 30_000;
+  assert.deepEqual(shown(tracker.update(fx.now())), [['analyse:47580', 'working']]);
+  assert.deepEqual(shown(tracker.update(fx.now())), [['analyse:47580', 'working']], 'and does not come back');
+
+  // The run is over (stopped, say): so is whoever was still at work in it.
+  fx.t += 5_000;
+  run.end();
+  assert.deepEqual(shown(tracker.update(fx.now())), [['analyse:47580', 'done']]);
+  fx.t += 30_000;
+  assert.deepEqual(shown(tracker.update(fx.now())), []);
+
+  // Resumed under the same id: its old state file says nothing about a newer agent.
+  run.agent('a3', 'plan:47580', assistant({ at: fx.t, sidechain: true }));
+  assert.deepEqual(shown(tracker.update(fx.now())), [['plan:47580', 'working']]);
+});
+
+test('agents: workflow agents that were through before the collector started are not shown', (t) => {
+  const fx = fixture(t);
+  fx.session();
+  fx.append(fx.transcript(), assistant({ at: T0 - MIN }));
+  const over = workflowRun(fx, 'wf_over');
+  over.agent('o1', 'review:suite', assistant({ at: T0 - 5 * MIN, sidechain: true }));
+  over.result('o1');
+  over.agent('o2', 'verify:suite', assistant({ at: T0 - 5 * MIN, sidechain: true }));   // no result: failed or stopped
+  over.end();
+  const going = workflowRun(fx, 'wf_going');
+  going.agent('g1', 'fix:suite', assistant({ at: T0 - 2 * MIN, sidechain: true }));
+  going.result('g1');
+  going.agent('g2', 'fix:pact', assistant({ at: T0 - 2 * MIN, sidechain: true }), apiError(T0 - MIN));
+  going.agent('g3', 'fix:fe', assistant({ at: T0 - 1_000, sidechain: true }));
+  const tracker = fx.tracker();
+  assert.deepEqual(shown(tracker.update(fx.now())), [['fix:fe', 'working']]);
+  assert.deepEqual(shown(tracker.update(fx.now())), [['fix:fe', 'working']]);
+});
+
+test('agents: a workflow agent that fails leaves, and one that failed at once never shows', (t) => {
+  const fx = fixture(t);
+  fx.session();
+  fx.append(fx.transcript(), assistant({ at: T0 - MIN }));
+  const run = workflowRun(fx);
+  const file = run.agent('f1', 'panel:C8:v1', assistant({ at: T0 - 1_000, sidechain: true }));
+  const tracker = fx.tracker();
+  assert.deepEqual(shown(tracker.update(fx.now())), [['panel:C8:v1', 'working']]);
+
+  // The limit is used up: the journal does not record it, only the transcript does.
+  fx.t += 5_000;
+  fx.append(file, apiError(fx.t));
+  run.agent('f2', 'panel:C8:v2', apiError(fx.t));
+  assert.deepEqual(shown(tracker.update(fx.now())), [['panel:C8:v1', 'done']]);
+  fx.t += 5_000;
+  fx.append(file, assistant({ at: fx.t, sidechain: true }));
+  assert.deepEqual(shown(tracker.update(fx.now())), [['panel:C8:v1', 'working']], 'it got through after all');
+});
+
 test('clip: one line, at most 80 characters', () => {
   assert.equal(clip('  short\n  text '), 'short text');
   assert.equal(clip('x'.repeat(80)).length, 80);
