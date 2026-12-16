@@ -63,6 +63,12 @@ export class TranscriptStats {
 
   reset() {
     this.tokens = zeroTokens();
+    /**
+     * Tokens in the context window as of the latest request: what the model was sent then
+     * (input + cache read + cache write). null until a reply reports its usage. It falls
+     * again when the conversation is compacted or cleared.
+     */
+    this.context = null;
     /** message.id -> its usage as last seen; one API message is written as several lines */
     this.byId = new Map();
     this.recent = [];             // usage records that may still be inside the rate window
@@ -76,6 +82,7 @@ export class TranscriptStats {
     this.spawned = new Set();     // tool_use ids of agent-spawning calls made by this agent
     this.question = null;         // open AskUserQuestion (shared/question.mjs), until it is answered
     this.questionMsg = null;      // message id that asked it
+    this.failed = false;          // the latest reply is an API error (a limit hit, say), not the model's
   }
 
   /** Feed one raw JSONL line. Malformed and irrelevant lines are ignored. */
@@ -111,6 +118,7 @@ export class TranscriptStats {
     if (this.main && entry.isSidechain === true) return;
     const msg = entry.message;
     if (!msg || typeof msg !== 'object') return;
+    this.failed = entry.isApiErrorMessage === true;
     if (typeof msg.model !== 'string' || !msg.model || msg.model === SYNTHETIC) return;
 
     const ts = Date.parse(entry.timestamp);
@@ -140,6 +148,10 @@ export class TranscriptStats {
         this.tokens[k] += next[k] - rec[k];
         rec[k] = next[k];
       }
+      // The newest reply's prompt is the context as it stands (a line without numbers,
+      // such as an error stub, says nothing about it).
+      const sent = next.input + next.cacheRead + next.cacheWrite;
+      if (sent > 0) this.context = sent;
     }
 
     for (const block of Array.isArray(msg.content) ? msg.content : []) {

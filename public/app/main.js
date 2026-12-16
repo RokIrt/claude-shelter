@@ -97,7 +97,6 @@ function refreshState() {
   pendingEvents.push(...events);
   if (pendingEvents.length > MAX_PENDING_EVENTS) pendingEvents.splice(0, pendingEvents.length - MAX_PENDING_EVENTS);
   prevState = state;
-  audio.update(lost ? null : state);   // no alarms for a picture of the past
   ui.update(state, { liveStatus });
 }
 

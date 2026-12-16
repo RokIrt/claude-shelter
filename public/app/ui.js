@@ -716,6 +716,8 @@ export function createUI({ root, actions }) {
       noteTone = 'bad';
     }
     const [st, stTone] = RES_STATUS[r.status] ?? [r.status, undefined];
+    // A temper only gets the note when nothing else has it (and the robot shows it: asleep ones do not).
+    if (!note && r.mood === 'angry') { note = T.temperNote(r); noteTone = T.STAGE_TONE[r.angerStage] ?? 'warn'; }
     if (r.question && !gone) { note = `${r.name} is asking you something and waits for your answer.`; noteTone = 'warn'; }
     const rows = [
       ...(r.question && !gone ? [{ k: 'question', label: 'Asks', kind: 'question', question: r.question, live: s.source === 'live' && src?.kind !== 'sim' }] : []),
@@ -730,7 +732,9 @@ export function createUI({ root, actions }) {
     if (machine) rows.push({ k: 'model', label: 'Model', kind: 'link', value: `${machine.label} · ${r.model}`, pick: { type: 'machine', modelKey: machine.modelKey } });
     else rows.push(row('model', 'Model', r.model));
     rows.push(
-      row('status', 'Status', gone ? 'Left the shelter' : `${st}${r.blocked ? ' · blocked' : ''}${r.stale ? ' · stale: no activity for over an hour' : ''} · mood: ${r.mood}`, gone || r.stale ? 'dim' : r.blocked ? 'bad' : stTone),
+      row('status', 'Status', gone ? 'Left the shelter' : `${st}${r.blocked ? ' · blocked' : ''}${r.stale ? ' · stale: no activity for over an hour' : ''} · mood: ${T.moodWord(r)}`, gone || r.stale ? 'dim' : r.blocked ? 'bad' : stTone),
+      row('ctx', 'Context', T.contextText(r), r.context == null ? 'dim' : T.STAGE_TONE[r.angerStage]),
+      row('ctxlim', 'Context limit', T.contextLimitText(r)),
       row('proj', 'Project', r.project ?? '--'),
       row('run', 'Running for', T.elapsed(now - r.startedAt)),
       row('last', 'Last active', r.status === 'working' && !r.stale && !gone ? 'now' : `${T.elapsed(now - r.lastActiveAt)} ago`),
@@ -751,11 +755,18 @@ export function createUI({ root, actions }) {
     };
   }
 
+  const SMOKE_WHAT = { session: 'the session allowance', weekly: 'the weekly allowance' };
+
   function machineView(s, key) {
     const m = s.machines.find((x) => x.modelKey === key);
     if (!m) return { kind: 'Machine', title: cap(key), note: 'This machine is not in the shelter right now.', noteTone: 'dim', rows: [], tag: cap(key) };
-    const [chip, long, tone] = MACHINE_STATUS[m.status] ?? [m.status, m.status, undefined];
+    let [chip, long, tone] = MACHINE_STATUS[m.status] ?? [m.status, m.status, undefined];
+    // Its own allowance, or a shared one that an agent here is spending.
+    const smoke = T.smokeText(m.smoke, SMOKE_WHAT[m.smokeFrom]);
+    // Smoke is news of its own while the machine otherwise looks fine.
+    if (smoke && (m.status === 'running' || m.status === 'idle')) { chip = 'Smoking'; tone = 'warn'; }
     const rows = [row('status', 'Status', long, tone)];
+    if (smoke) rows.push(row('smoke', 'Smoke', smoke, T.STAGE_TONE[T.smokeStage(m.smoke)]));
     if (m.limit && s.telemetry.known) rows.push(...limitRows(m.limit, s), row('heat', 'Heat', `${Math.round(m.heat * 100)}%`, toneOf(m.limit)));
     else rows.push(...noDataRows(s, `separate allowance for ${m.label}: it draws on the shared session and weekly limits`));
     rows.push(
@@ -775,8 +786,14 @@ export function createUI({ root, actions }) {
 
   function reactorView(s) {
     const R = s.reactor, L = R.limit;
-    const [chip, tone] = REACTOR_STATUS[R.status] ?? [R.status, undefined];
+    let [chip, tone] = REACTOR_STATUS[R.status] ?? [R.status, undefined];
     const rows = [row('status', 'Reactor', chip, tone)];
+    // The session has no machine of its own: like the week, it smokes from here.
+    const smoke = T.smokeText(R.smoke, R.smokeFrom === 'session' ? 'the session allowance' : 'the weekly allowance');
+    if (smoke) {
+      rows.push(row('smoke', 'Smoke', smoke, T.STAGE_TONE[T.smokeStage(R.smoke)]));
+      if (R.status === 'ok') { chip = 'Smoking'; tone = 'warn'; }
+    }
     if (L && s.telemetry.known) rows.push(...limitRows(L, s), row('heat', 'Heat', `${Math.round(R.heat * 100)}%`, toneOf(L)));
     else rows.push(...noDataRows(s, 'weekly allowance'));
     rows.push(
@@ -797,6 +814,8 @@ export function createUI({ root, actions }) {
     const L = s.switchboard.limit;
     const [chip, long, tone] = SWITCH_STATUS[s.switchboard.status] ?? [s.switchboard.status, s.switchboard.status, undefined];
     const rows = [row('status', 'Switchboard', long, tone)];
+    const smoke = T.smokeText(T.smokeOf(L), 'this allowance');
+    if (smoke) rows.push(row('smoke', 'Reactor smoke', smoke, T.STAGE_TONE[T.smokeStage(T.smokeOf(L))]));
     if (L && s.telemetry.known) rows.push(...limitRows(L, s));
     else rows.push(...noDataRows(s, 'session allowance'));
     const note = L?.level === 'exhausted' ? 'Session allowance used up: pit stop. Machines wait for the session reset.' : null;

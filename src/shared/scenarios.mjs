@@ -22,16 +22,30 @@ const CALM = {
   sonnet: track([[0, 9]], { remain: 3.2 * DAY, rate: 0.1 }),
 };
 
+/**
+ * Scripted context sizes in thousands of tokens: keyframes [tSec, kTokens] (linear between
+ * them), for a main agent by its id (seconds into the loop) or a cast member by its key
+ * (seconds into its cycle). Anyone not listed stays well under its limit (400k on a 1M
+ * window, where tempers start at 320k).
+ */
+const QUIET_CONTEXT = { 'sim-main-1': [[0, 41], [120, 58]], 'sim-main-2': [[0, 48]], 'sim-main-3': [[0, 31]] };
+
 const SCRIPTS = {
   calm: { loop: 120, tracks: CALM },
   busy: { loop: 120, busy: true, tracks: { ...CALM, session: track([[0, 38], [120, 52]], { remain: 2.2 * HOUR, rate: 16 }) } },
   'model-warn': {
     loop: 60,
-    tracks: { ...CALM, fable: track([[0, 70], [30, 94], [60, 94]], { remain: 3.2 * DAY, rate: [[0, 6], [12, 10], [30, 14]] }) },
+    // The burn rate climbs in steps, so the smoke goes from a wisp to billowing on the way.
+    tracks: { ...CALM, fable: track([[0, 70], [30, 94], [60, 94]], { remain: 3.2 * DAY, rate: [[0, 1.5], [8, 3], [16, 6], [24, 10], [30, 14]] }) },
   },
   'model-cap': {
     loop: 60,
     tracks: { ...CALM, fable: track([[0, 91], [10, 100], [60, 100]], { remain: 2.6 * DAY, rate: 14 }) },
+  },
+  'session-warn': {
+    loop: 60,
+    // The burn rate climbs in steps: projected to run out in 2 hours, then 1 hour, then minutes.
+    tracks: { ...CALM, session: track([[0, 35], [30, 88], [60, 88]], { remain: 2.2 * HOUR, rate: [[0, 32], [10, 50], [16, 60], [24, 80], [30, 90]] }) },
   },
   'session-cap': {
     loop: 60,
@@ -58,10 +72,26 @@ const SCRIPTS = {
       opus: CALM.opus, sonnet: CALM.sonnet,
     },
   },
+  context: {
+    loop: 90,
+    tracks: CALM,
+    // The foreman's context grows past its 400k limit (320k at 11 s, 368k at 32 s, 400k at 48 s)
+    // until it is compacted at 76 s; two long-running subagents work their way up. The docs
+    // session runs an older model with a 200k window: 172k is close to its limit, where the
+    // foreman with a 1M window would not even notice.
+    context: {
+      'sim-main-1': [[0, 264], [12, 324], [34, 372], [52, 408], [76, 524], [76.01, 31], [90, 37]],
+      'sim-main-2': [[0, 172]],
+      collector: [[6, 220], [52, 472]],
+      art: [[9, 160], [56, 360]],
+    },
+    models: { 'sim-main-2': 'claude-haiku-4-5' },
+  },
   tour: {
     loop: 124,
+    context: { 'sim-main-1': [[0, 176], [40, 332], [62, 376], [100, 412], [116, 496], [116.01, 30], [124, 33]] },
     tracks: {
-      fable: track([[0, 39], [12, 72], [24, 94], [28, 100], [40, 100], [40.01, 3], [124, 8]], { resets: [40], remain: 3.2 * DAY, rate: [[0, 0.6], [12, 8], [20, 12], [40, 0.3]] }),
+      fable: track([[0, 39], [12, 72], [24, 94], [28, 100], [40, 100], [40.01, 3], [124, 8]], { resets: [40], remain: 3.2 * DAY, rate: [[0, 0.6], [5, 1.6], [12, 8], [20, 12], [40, 0.3]] }),
       session: track([[0, 22], [44, 30], [46, 82], [52, 100], [62, 100], [62.01, 2], [124, 9]], { resets: [62], remain: 2.2 * HOUR, rate: [[0, 9], [44, 45], [62, 9]] }),
       weekly: track([[0, 31], [64, 40], [66, 78], [78, 95], [82, 100], [100, 100], [100.01, 2], [124, 4]], { resets: [100], remain: 30 * HOUR, rate: [[0, 0.5], [64, 1], [74, 1.4], [100, 0.3]] }),
       opus: CALM.opus, sonnet: CALM.sonnet,
@@ -70,16 +100,18 @@ const SCRIPTS = {
 };
 
 export const SCENARIO_INFO = Object.freeze({
-  tour: { label: 'Grand tour', blurb: 'Every event in two minutes: overheat, fire, power trip, meltdown, and the resets.' },
+  tour: { label: 'Grand tour', blurb: 'Every event in two minutes: smoke, fire, power trip, meltdown, short tempers, and the resets.' },
   calm: { label: 'Calm shift', blurb: 'Normal operation with a handful of agents.' },
   busy: { label: 'Rush hour', blurb: 'Many parallel subagents and an extra model.' },
-  'model-warn': { label: 'Machine overheating', blurb: 'One model approaches its limit.' },
+  'model-warn': { label: 'Machine smoking', blurb: 'One model is projected to run out before its reset: it smokes more and more, then overheats.' },
   'model-cap': { label: 'Machine fire', blurb: 'One model reaches its limit; the others keep working.' },
+  'session-warn': { label: 'Session running out', blurb: 'The session limit is projected to run out before its reset: the central reactor smokes more and more.' },
   'session-cap': { label: 'Power trip', blurb: 'The session limit trips the switchboard.' },
   'weekly-warn': { label: 'Reactor running hot', blurb: 'The weekly limit is approaching.' },
   'weekly-cap': { label: 'Reactor meltdown', blurb: 'The weekly limit is reached: emergency power.' },
   generator: { label: 'Backup generator', blurb: 'Session limit reached with extra usage credits available.' },
   reset: { label: 'Reset and repair', blurb: 'Starts in full disaster, then each allowance resets.' },
+  context: { label: 'Short tempers', blurb: 'Contexts reach their limit (400k on a 1M window, 200k on an older model): agents turn angry at 80 % of it, furious at 92 % and raging once they are over it.' },
 });
 
 /** Scenario names, default first. */
@@ -196,6 +228,9 @@ export function scenarioSnapshot(name, tSec, nowMs) {
   const mainModel = (scenario === 'tour' || scenario === 'calm' || scenario === 'busy') && t % 100 >= 68 && t % 100 < 92
     ? 'claude-opus-5-5' : 'claude-fable-5-2';
   const mainActs = ['delegate', 'plan', 'code', 'think', 'delegate', 'research'];
+  const ctxScript = { ...QUIET_CONTEXT, ...script.context };
+  /** Context of a main agent (by id, at loop time) or a cast member (by key, at cycle time). */
+  const contextAt = (key, at, worked) => Math.round(1000 * (ctxScript[key] ? lerpKeys(ctxScript[key], at) : Math.min(60, 12 + worked * 0.9)));
   const mk = (id, kind, o) => {
     const modelKey = modelKeyOf(o.model);
     const working = o.status === 'working';
@@ -209,6 +244,7 @@ export function scenarioSnapshot(name, tSec, nowMs) {
       startedAt: Math.round(o.startedAt), lastActiveAt: Math.round(o.lastActiveAt), finishedAt: o.finishedAt ?? null,
       tokens: tokensFor(seedOf(id), worked, o.weight ?? 1),
       rate: flowing ? rateFor(seedOf(id), t, o.weight ?? 1) : zeroRate(),
+      context: contextAt(o.ctxKey ?? id, o.ctxAt ?? t, worked),
     };
   };
 
@@ -219,7 +255,7 @@ export function scenarioSnapshot(name, tSec, nowMs) {
   }));
   const busyMain = !!script.busy;
   agents.push(mk('sim-main-2', 'main', {
-    sessionId: 'sim-main-2', name: 'docs-site', project: 'docs-site', model: 'claude-sonnet-5-5',
+    sessionId: 'sim-main-2', name: 'docs-site', project: 'docs-site', model: script.models?.['sim-main-2'] ?? 'claude-sonnet-5-5',
     status: busyMain ? 'working' : 'waiting', activity: busyMain ? 'code' : 'idle', task: 'Update the documentation site',
     startedAt: startMs - 3 * HOUR, lastActiveAt: busyMain ? now : now - 14 * 60_000, workedSec: 5200, weight: 0.8,
   }));
@@ -262,6 +298,7 @@ export function scenarioSnapshot(name, tSec, nowMs) {
         lastActiveAt: done ? startMs + (n * CYCLE + c.to) * 1000 : now,
         finishedAt: done ? Math.round(startMs + (n * CYCLE + c.to) * 1000) : null,
         workedSec: Math.min(tc, c.to) - c.from,
+        ctxKey: c.key, ctxAt: Math.min(tc, c.to),
       }));
     }
   }

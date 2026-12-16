@@ -1,5 +1,6 @@
 // Snapshot -> ShelterState, and ShelterState pairs -> ShelterEvents. Pure, isomorphic.
-import { projectLimit, heatOf, formatDuration } from './forecast.mjs';
+import { projectLimit, heatOf, smokeOf, smokeStage, formatDuration, formatTokens } from './forecast.mjs';
+import { angerStage, contextWindowOf, contextLimitOf } from './context.mjs';
 import { zeroRate, zeroTokens } from './models.mjs';
 import { normalizeQuestion } from './question.mjs';
 
@@ -107,6 +108,11 @@ export function derive(snap, opts = {}) {
   const active = (a) => a.status === 'working' && !staleIds.has(a.id);
 
   const models = (Array.isArray(snap.models) ? snap.models : []).filter((m) => m && typeof m.key === 'string');
+  // The shared allowances, projected to be used up before their reset: the central reactor
+  // smokes for them, and so does every machine an agent is using, for that is where it is spent.
+  const sessionSmoke = smokeOf(session), weeklySmoke = smokeOf(weekly);
+  const sharedSmoke = Math.max(sessionSmoke, weeklySmoke);
+  const sharedFrom = sharedSmoke > 0 ? (sessionSmoke >= weeklySmoke ? 'session' : 'weekly') : null;
   const machines = models.map((m) => {
     const limit = modelLimit.get(m.key) ?? null;
     const working = agents.filter((a) => a.modelKey === m.key && active(a)).length;
@@ -118,9 +124,17 @@ export function derive(snap, opts = {}) {
     else if (working > 0 || (m.rate?.output ?? 0) > 0) status = 'running';
     else status = 'idle';
     const powered = status === 'idle' || status === 'running' || status === 'hot';
+    // Projected to be used up before the reset: it smokes. A dead machine does not. Its own
+    // allowance, or a shared one while an agent is on this model (not one that has finished
+    // or whose session sleeps); the worse of the two.
+    const own = powered ? smokeOf(limit) : 0;
+    const inUse = agents.some((a) => a.modelKey === m.key && a.status !== 'done' && !staleIds.has(a.id));
+    const shared = powered && inUse ? sharedSmoke : 0;
     return {
       modelKey: m.key, label: m.label, design: m.design, style: m.style,
       limit, heat, status, powered,
+      smoke: Math.max(own, shared),
+      smokeFrom: own > 0 && own >= shared ? 'model' : shared > 0 ? sharedFrom : null,
       speed: powered ? speedOf(m.rate, working) : 0,
       rate: m.rate ?? zeroRate(), tokens: m.tokens ?? zeroTokens(),
       residentIds: [],
@@ -153,6 +167,17 @@ export function derive(snap, opts = {}) {
       icon = asleep ? 'zzz' : 'wait'; mood = asleep ? 'sleepy' : 'neutral';
     } else if (power === 'emergency') mood = 'worried';
     else if (a.activity === 'delegate' || a.activity === 'plan') mood = 'happy';
+    // A context nearing its limit wears on its temper, and one over it enrages: working or
+    // waiting at the console (too cross to doze off there). Not while something bigger is
+    // going on (its machine is down), and not once its session sleeps in the lounge.
+    const context = Number.isFinite(a.context) && a.context >= 0 ? Math.round(a.context) : null;
+    // How much is too much depends on the window of its model.
+    const contextWindow = contextWindowOf(a.model, context), contextLimit = contextLimitOf(a.model, context);
+    const anger = a.status === 'done' ? 0 : angerStage(context, contextLimit);
+    if (anger > 0 && !blocked && !stale) {
+      mood = 'angry';
+      if (icon === 'zzz') icon = 'wait';
+    }
     const parent = a.parentId ? byId.get(a.parentId) : null;
     if (place === 'machine' && machine) machine.residentIds.push(a.id);
     return {
@@ -160,6 +185,7 @@ export function derive(snap, opts = {}) {
       parentId: a.parentId ?? null, parentName: parent?.name ?? null,
       model: a.model, modelKey: a.modelKey, place, status: a.status, activity: a.activity,
       station: STATION[role], icon, mood, blocked, stale,
+      context, contextWindow, contextLimit, angerStage: anger,
       tool: a.tool ?? null, task: a.task ?? null, question,
       startedAt: a.startedAt, lastActiveAt: a.lastActiveAt,
       tokens: a.tokens ?? zeroTokens(), rate: a.rate ?? zeroRate(),
@@ -184,6 +210,8 @@ export function derive(snap, opts = {}) {
       limit: weekly,
       heat: heatOf(weekly),
       status: weekly?.level === 'exhausted' ? 'meltdown' : weekly?.level === 'critical' ? 'critical' : weekly?.level === 'warn' ? 'hot' : 'ok',
+      smoke: sharedSmoke,
+      smokeFrom: sharedFrom,
       speed: mainsDown && power === 'emergency' ? 0 : Math.max(0.2, speedOf(rate, workingTotal)),
     },
     generator, power, residents,
@@ -217,6 +245,16 @@ function buildAlerts(state, views) {
     if (!r.question) continue;
     out.push({ id: `agent:${r.id}:${r.question.id}`, level: 'warn', scope: 'agent', modelKey: null, agentId: r.id, text: `${r.name} asks: ${r.question.items[0].question}` });
   }
+  // A context reaching its limit escalates: the robot alone shows it is angry, a furious one
+  // (nearly there) is noted, a raging one (over the limit) is a warning. One asleep in the
+  // lounge can wait.
+  for (const r of state.residents) {
+    if (!(r.angerStage >= 2) || r.stale || r.status === 'done') continue;
+    const full = `${formatTokens(r.context)} of ${formatTokens(r.contextLimit)} tokens`;
+    out.push(r.angerStage >= 3
+      ? { id: `agent:${r.id}:context:3`, level: 'warn', scope: 'agent', modelKey: null, agentId: r.id, text: `${r.name} is raging: its context is over the limit (${full})` }
+      : { id: `agent:${r.id}:context:2`, level: 'info', scope: 'agent', modelKey: null, agentId: r.id, text: `${r.name} is furious: its context is almost at the limit (${full})` });
+  }
   const g = state.generator;
   if (g.running) {
     const used = g.utilization != null ? ` (${Math.round(g.utilization * 100)}% of the monthly credit limit used)` : '';
@@ -249,7 +287,13 @@ export function diffStates(prev, next) {
     }
     if (p.status !== 'done' && r.status === 'done') events.push({ type: 'agent_left', id: r.id });
     if (p.modelKey !== r.modelKey) events.push({ type: 'agent_model_changed', id: r.id, from: p.modelKey, to: r.modelKey });
-    if (r.question && r.question.id !== p.question?.id) events.push({ type: 'agent_asked', id: r.id });
+    // It stopped working and waits for the user, or got back to work. One that stopped to
+    // ask says so with its question, not twice.
+    const asked = !!r.question && r.question.id !== p.question?.id;
+    if (asked) events.push({ type: 'agent_asked', id: r.id });
+    if (p.status === 'working' && r.status === 'waiting' && !asked) events.push({ type: 'agent_stopped', id: r.id });
+    if (p.status === 'waiting' && r.status === 'working') events.push({ type: 'agent_started', id: r.id });
+    if (r.angerStage > (p.angerStage ?? 0)) events.push({ type: 'agent_angrier', id: r.id, stage: r.angerStage });
   }
   for (const p of was.values()) {
     if (!is.has(p.id) && p.status !== 'done') events.push({ type: 'agent_left', id: p.id });
@@ -272,6 +316,16 @@ export function diffStates(prev, next) {
     if (v.level === 'exhausted' && p.level !== 'exhausted') events.push({ type: 'limit_reached', ...ref });
     else if ((v.level === 'warn' || v.level === 'critical') && p.level === 'ok') events.push({ type: 'limit_warning', ...ref });
   }
+  // Smoke that starts or thickens. Judged by the machine's own allowance, so a machine that was
+  // only switched off for a while (pit stop) does not announce the same smoke again; smoke for
+  // a shared allowance is the reactor's news (and an agent sitting down at a machine is no news).
+  const smoked = new Map(prev.machines.map((m) => [m.modelKey, smokeStage(smokeOf(m.limit))]));
+  for (const m of next.machines) {
+    const stage = m.powered ? smokeStage(smokeOf(m.limit)) : 0;
+    if (stage > (smoked.get(m.modelKey) ?? Infinity)) events.push({ type: 'machine_smoking', modelKey: m.modelKey, stage });
+  }
+  const reactorStage = smokeStage(next.reactor.smoke);
+  if (reactorStage > smokeStage(prev.reactor.smoke)) events.push({ type: 'reactor_smoking', scope: next.reactor.smokeFrom, stage: reactorStage });
   if (next.generator.running && !prev.generator.running) events.push({ type: 'generator_started' });
   if (!next.generator.running && prev.generator.running) events.push({ type: 'generator_stopped' });
   return events;

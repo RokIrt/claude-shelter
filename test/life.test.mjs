@@ -9,6 +9,7 @@ import { createWorld } from '../src/world/world.mjs';
 import { C } from '../src/gfx/palette.mjs';
 import { computeLayout, machineRoom } from '../src/world/layout.mjs';
 import { lifeDebug } from '../src/world/life.mjs';
+import { drawResident, drawTemper } from '../src/gfx/actors.mjs';
 import { busDoorX, groundY, LEAVERS_PER_BUS, MAX_HOUSE_WAIT } from '../src/world/life-bus.mjs';
 import { scenarioSnapshot, SCENARIOS } from '../src/shared/scenarios.mjs';
 import { derive, diffStates } from '../src/shared/derive.mjs';
@@ -499,6 +500,60 @@ test('belts carry items at belt speed and freeze without power (debug view)', ()
     else assert.equal(distinct, 1, `${key} belt should be frozen`);
   }
   assert.ok(lifeDebug.last, 'debug hook available');
+});
+
+
+test('tempers: a face per stage, and an anger mark and steam that grow with it', () => {
+  // the figure itself: calm, angry, furious and raging all look different
+  const figure = (anger, t = 0.5) => {
+    const fb = new Framebuffer(40, 40);
+    drawResident(fb, 20, 36, t, { role: 'operator', pose: 'idle', facing: 1, uniform: 'sonnet', mood: anger ? 'angry' : 'focused', anger, seed: 3 });
+    return Buffer.from(fb.buf).toString('hex');
+  };
+  assert.equal(new Set([0, 1, 2, 3].map((a) => figure(a))).size, 4);
+  assert.equal(figure(2), figure(2), 'deterministic');
+  // around the head: nothing when calm, then more with every stage (averaged over 4 s)
+  const around = (stage, facing = 1) => {
+    let n = 0;
+    for (let t = 0; t < 4; t += 0.05) {
+      const fb = new Framebuffer(40, 40);
+      drawTemper(fb, 20, 36, t, stage, { facing, seed: 3 });
+      for (const c of fb.buf) if (c) n++;
+    }
+    return n;
+  };
+  const px = [0, 1, 2, 3].map((s) => around(s));
+  assert.equal(px[0], 0);
+  assert.ok(px[1] > 0 && px[2] > px[1] && px[3] > px[2], `mark and steam grow with the stage: ${px}`);
+  // the mark sits on the side the resident is not facing (its workstation is on the other)
+  const side = (facing) => {
+    const fb = new Framebuffer(40, 40);
+    drawTemper(fb, 20, 36, 0.1, 2, { facing, seed: 3 });
+    let left = 0, right = 0;
+    for (let y = 0; y < 40; y++) for (let x = 0; x < 40; x++) if ((fb.get(x, y) & 63) === C.RED_L || (fb.get(x, y) & 63) === C.ORANGE) (x < 20 ? left++ : right++);
+    return [left > 0, right > 0];
+  };
+  assert.deepEqual([side(1), side(-1)], [[true, false], [false, true]]);
+});
+
+test('tempers in the world: the foreman rages at its post, and is calm again once its context is compacted', () => {
+  for (const layout of LAYOUTS) {
+    let raging = null, calm = null;
+    drive({
+      scenario: 'context', layout, t0: 40, t1: 88,
+      onFrame(world, t, state, events, L) {
+        const r = state.residents.find((x) => x.id === 'sim-main-1');
+        if (Math.abs(t - 70) < 1e-6) {
+          assert.deepEqual([r.mood, r.angerStage], ['angry', 3]);
+          // trembling with rage, but still at its post
+          assert.ok(inside(world.locate({ type: 'resident', id: r.id }), roomFor(L, r)), `${layout}: the foreman left its room`);
+          raging = render(world);
+        }
+        if (Math.abs(t - 86) < 1e-6) { assert.deepEqual([r.mood === 'angry', r.angerStage], [false, 0], 'compacted: calm again'); calm = render(world); }
+      },
+    });
+    assert.ok(raging && calm);
+  }
 });
 
 for (const layout of LAYOUTS) {

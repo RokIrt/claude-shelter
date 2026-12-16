@@ -20,13 +20,21 @@ export function clip(text, max = 80) {
   return s.length <= max ? s : `${s.slice(0, max - 1).trimEnd()}…`;
 }
 
-/** Changes whenever the file is rewritten; null when it cannot be read. */
-function versionOf(file) {
+/** When the file was written, and a version that changes whenever it is; nulls when it cannot be read. */
+function statOf(file) {
   try {
     const st = fs.statSync(file);
-    return `${st.mtimeMs}:${st.size}`;
+    return { writtenAt: st.mtimeMs, version: `${st.mtimeMs}:${st.size}` };
   } catch {
-    return null;
+    return { writtenAt: null, version: null };
+  }
+}
+
+function listDir(dir) {
+  try {
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
   }
 }
 
@@ -36,6 +44,37 @@ function readJson(file) {
     return v && typeof v === 'object' ? v : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * One run of the Workflow tool. Its agents live in a folder of their own, and unlike other
+ * subagents their meta files never say `finished`: the run's journal records each result, and
+ * the run's state file is written once the whole run is over. (An agent that failed is in
+ * neither while the run goes on; its transcript ends in an API error.)
+ */
+class WorkflowRun {
+  constructor(sessionDir, runId) {
+    this.dir = path.join(sessionDir, 'subagents', 'workflows', runId);
+    this.stateFile = path.join(sessionDir, 'workflows', `${runId}.json`);
+    this.journal = new JsonlTail(path.join(this.dir, 'journal.jsonl'));
+    this.results = new Set();   // agentIds that handed in their result
+    this.endedAt = null;        // when the state file was written
+  }
+
+  poll() {
+    this.journal.poll((line) => {
+      try {
+        const entry = JSON.parse(line);
+        if (entry?.type === 'result') this.results.add(entry.agentId);
+      } catch { /* not a line we know */ }
+    }, () => this.results.clear());
+    this.endedAt = statOf(this.stateFile).writtenAt;
+  }
+
+  /** startedAt: when the agent's meta file was written (a resumed run has agents newer than its end) */
+  isOver(agentId, startedAt) {
+    return this.results.has(agentId) || (this.endedAt != null && startedAt <= this.endedAt);
   }
 }
 
@@ -74,6 +113,7 @@ export class AgentTracker {
           stats: new TranscriptStats({ main: true }),
           // ignored: agentId -> version of its meta file when it was set aside
           subs: new Map(), ignored: new Map(), baselined: false,
+          runs: new Map(),   // runId -> WorkflowRun
         };
         this.sessions.set(session.sessionId, state);
       }
@@ -102,34 +142,29 @@ export class AgentTracker {
 
   #scanSubagents(session, state, now) {
     if (!state.transcript) return;   // subagents live next to the transcript
-    const dir = path.join(path.dirname(state.transcript), session.sessionId, 'subagents');
-    let names;
-    try {
-      names = fs.readdirSync(dir);
-    } catch {
-      names = [];
-    }
     const baseline = !state.baselined;
     const present = new Set();
-    for (const name of names) {
-      const agentId = META_FILE.exec(name)?.[1];
-      if (!agentId || !isSafeId(agentId)) continue;
+    for (const { agentId, dir, run } of this.#subagentFiles(session, state)) {
       present.add(agentId);
+      let sub = state.subs.get(agentId);
+      // A run writes an agent's meta file once, so there is no news in it (and a run can
+      // have a thousand agents).
+      if (run && (sub || state.ignored.has(agentId))) continue;
 
       // The meta file is only re-read when it was rewritten. That is also how an agent
       // that was set aside (finished, dropped) comes back: its meta loses `finished`.
-      const metaFile = path.join(dir, name);
-      const version = versionOf(metaFile);
-      let sub = state.subs.get(agentId);
+      const metaFile = path.join(dir, `agent-${agentId}.meta.json`);
+      const { version, writtenAt } = statOf(metaFile);
       const known = sub ? sub.metaVersion : state.ignored.get(agentId);
       if (version != null && version === known) continue;
       const meta = readJson(metaFile);
       if (!meta) continue;   // being written; look again next time
+      const finished = run ? run.isOver(agentId, writtenAt) : meta.finished === true;
 
       if (!sub) {
         const setAside = state.ignored.has(agentId);
         // Finished before anyone was watching, or still finished since it was set aside.
-        if (meta.finished === true && (baseline || setAside)) {
+        if (finished && (baseline || setAside)) {
           state.ignored.set(agentId, version);
           continue;
         }
@@ -137,6 +172,7 @@ export class AgentTracker {
         // A new tail reads the whole transcript, so its totals are complete.
         sub = {
           agentId, meta, metaVersion: version, firstSeenAt: now, finishedAt: null,
+          run, metaWrittenAt: writtenAt,
           tail: new JsonlTail(path.join(dir, `agent-${agentId}.jsonl`)),
           stats: new TranscriptStats(),
         };
@@ -145,7 +181,7 @@ export class AgentTracker {
         sub.meta = meta;
         sub.metaVersion = version;
       }
-      if (meta.finished === true) sub.finishedAt ??= now;
+      if (finished) sub.finishedAt ??= now;
       else sub.finishedAt = null;   // running, or resumed while clocking out
     }
     state.baselined = true;
@@ -157,6 +193,17 @@ export class AgentTracker {
         continue;
       }
       sub.tail.poll((line) => sub.stats.consumeLine(line), () => sub.stats.reset());
+      if (sub.run) {
+        // Failed before it was ever seen at work. Once a limit is used up, every agent a run
+        // still has to start ends like this, hundreds in a row: they are not worth a visit.
+        if (sub.stats.failed && sub.firstSeenAt === now) {
+          state.subs.delete(agentId);
+          state.ignored.set(agentId, sub.metaVersion);
+          continue;
+        }
+        if (sub.stats.failed || sub.run.isOver(agentId, sub.metaWrittenAt)) sub.finishedAt ??= now;
+        else sub.finishedAt = null;
+      }
       // Left unfinished by an earlier run of this session (crash, kill): its last entry
       // predates the process that owns the session now, so nothing is running it.
       if (baseline && sub.finishedAt == null && sub.stats.lastTs != null
@@ -165,6 +212,30 @@ export class AgentTracker {
         state.ignored.set(agentId, sub.metaVersion);
       }
     }
+  }
+
+  /**
+   * The session's subagents on disk: its own, and those of its workflow runs (run != null).
+   * @returns {{agentId:string, dir:string, run:WorkflowRun|null}[]}
+   */
+  #subagentFiles(session, state) {
+    const sessionDir = path.join(path.dirname(state.transcript), session.sessionId);
+    const found = [];
+    const collect = (dir, run) => {
+      for (const name of listDir(dir)) {
+        const agentId = META_FILE.exec(name)?.[1];
+        if (agentId && isSafeId(agentId)) found.push({ agentId, dir, run });
+      }
+    };
+    collect(path.join(sessionDir, 'subagents'), null);
+    for (const runId of listDir(path.join(sessionDir, 'subagents', 'workflows'))) {
+      if (!isSafeId(runId)) continue;
+      let run = state.runs.get(runId);
+      if (!run) state.runs.set(runId, run = new WorkflowRun(sessionDir, runId));
+      run.poll();
+      collect(run.dir, run);
+    }
+    return found;
   }
 
   #describe(session, state, now) {
@@ -193,6 +264,7 @@ export class AgentTracker {
       finishedAt: null,
       tokens: { ...stats.tokens },
       rate: stats.rate(now),
+      context: stats.context,
       question: stats.question,
     };
 
@@ -230,6 +302,7 @@ export class AgentTracker {
         finishedAt: sub.finishedAt,
         tokens: { ...s.tokens },
         rate: s.rate(now),
+        context: s.context,
         question: s.question,
       });
     }

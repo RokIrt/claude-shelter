@@ -20,6 +20,14 @@ Claude Shelter turns it into something you can watch. It opens a small window sh
 - **A staff bus runs on the surface.** New robots arrive on it and walk into the hatch house above the elevator; robots that have clocked off wait in the hatch house until three have gathered, then a bus takes them away. Up there, day and night take turns every 20 minutes.
 - **A question pops up in a speech bubble.** When an agent asks you something (a multiple-choice question in Claude Code), a comic-strip bubble appears over its head; click it to read the question and its options. With the question hook installed (below) you can answer right there.
 - **Work is visible.** Crates (what Claude reads) roll in on the belts, packages (what Claude writes) roll out, and the busier a machine is, the faster it runs.
+- **A full head makes a short temper.** Every agent has a context limit that follows the context window of its model: 400k tokens on a model with a 1M window (where Claude Code compacts a conversation by default), the whole window on an older model with 200k. At 80 % of its limit the robot turns **angry**: a scowl and a red anger mark by its head. At 92 % it is **furious** (gritted teeth, steam from its head), and once it is over the limit it is **raging** (red screen, shouting, trembling) and the shelter raises a warning. Compact or clear the conversation and it is calm again.
+
+  | Model's context window | Models | Limit | Angry | Furious | Raging |
+  |---|---|---|---|---|---|
+  | 1M | Fable, Mythos, Opus 4.7 and later, Sonnet 5 and later, Haiku 5.5, any `[1m]` variant, unknown models | 400k | 320k | 368k | over 400k |
+  | 200k | Opus 4.6 and earlier, Sonnet 4.6 and earlier, Haiku 4.5 and earlier | 200k | 160k | 184k | (the window is full) |
+
+  An agent holding more than 200k is on a 1M window whatever its model is called. The limit is Claude Code's default, not your own setting: if you raised the auto-compact window (`/autocompact 1M`), your agents can grow past 400k, and they rage about it.
 
 ### Your usage limits become the drama
 
@@ -27,6 +35,8 @@ Claude plans come with usage limits. Instead of a dry percentage, the shelter sh
 
 | What happens to your usage | What happens in the shelter |
 |---|---|
+| A model's limit is projected to run out before its reset | That machine starts to smoke: a wisp at first, then thick columns and smoke pooling under the ceiling as the end comes nearer |
+| Your session limit (or the weekly one) is projected to run out before its reset | The central reactor starts to smoke, the same way, and so does every machine an agent is using |
 | A model's own limit is getting close | That machine runs hot and starts to steam |
 | A model's limit is used up | That machine catches fire, and the other machines keep going |
 | Your 5-hour session limit is used up | The switchboard trips; amber emergency lights and a countdown to the reset |
@@ -116,7 +126,7 @@ You can switch between your live data and the demo scenarios from the **Controls
 
 **Terminal view:** with the shelter running, open a second terminal and run `npm run tui`. Or try it without a server: `node bin/shelter-tui.mjs --sim tour`.
 
-Sound effects are off by default; turn them on with the **Sound** button.
+Sound is off by default; turn it on with the **Sound** button. There is no background noise: you only hear events, such as an agent arriving, getting to work, stopping to wait for you, asking a question or losing its temper, a machine starting to smoke, and a limit being reached or reset.
 
 ## Answer agents' questions in the shelter
 
@@ -144,10 +154,10 @@ Copy `shelter.config.example.json` to `shelter.config.json` to change:
 
 ## How it works (for the curious)
 
-- **Collector** (`src/collector`): watches Claude Code's local session files, transcripts and subagent records, counts tokens per agent and model, and reads your plan's usage limits with `claude -p /usage`. Usage history is kept in `.data/` to work out burn rates.
-- **Forecasts** (`src/shared`): a burn rate from recent readings projects when each limit runs out and whether it lasts until the reset. The same code turns the raw facts into the shelter's state (heat, fires, power) and events (arrivals, resets).
+- **Collector** (`src/collector`): watches Claude Code's local session files, transcripts and subagent records, counts tokens per agent and model, notes how big each agent's context is (what its latest request was sent), and reads your plan's usage limits with `claude -p /usage`. Usage history is kept in `.data/` to work out burn rates.
+- **Forecasts** (`src/shared`): a burn rate from recent readings projects when each limit runs out and whether it lasts until the reset. The same code turns the raw facts into the shelter's state (heat, smoke, fires, power, tempers) and events (arrivals, resets).
 - **Shelter** (`src/world`, `src/gfx`): everything is drawn pixel by pixel into a small 64-colour framebuffer with a few lighting modes (normal, amber, emergency red, dark), then scaled up in the browser. All the art is drawn in code; there are no image files.
-- **Browser app** (`public/app`): the page, the panels and a small synthesizer for the sound effects.
+- **Browser app** (`public/app`): the page, the panels and a small synthesizer for the event sounds.
 - **Terminal view** (`src/tui`): the same state rendered as text.
 
 No build step and no npm packages: plain JavaScript modules that run in Node and the browser.

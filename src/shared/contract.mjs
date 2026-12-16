@@ -16,6 +16,21 @@ export const CRITICAL_PCT = 92;
 export const EXHAUSTED_PCT = 100;
 
 /**
+ * Context windows, in tokens: the most a model takes in one request. The current models
+ * have the large one, older ones the small one (which model has which: context.mjs).
+ */
+export const CONTEXT_WINDOW_1M = 1_000_000;
+export const CONTEXT_WINDOW_200K = 200_000;
+/**
+ * The context limit of an agent on a 1M window: where Claude Code compacts a conversation
+ * by default on such a model (its "auto" auto-compact window). On a 200k window the limit
+ * is the whole window. An agent's temper follows its context like a level follows an
+ * allowance: angry at WARN_PCT of its limit, furious at CRITICAL_PCT, raging once it is
+ * over (see shared/context.mjs).
+ */
+export const CONTEXT_LIMIT_1M = 400_000;
+
+/**
  * @typedef {{input:number, output:number, cacheRead:number, cacheWrite:number}} TokenCounts
  *   Cumulative raw token totals. Telemetry only: never converted into allowance.
  * @typedef {{input:number, output:number, cacheRead:number}} TokenRate   tokens per minute, recent
@@ -74,6 +89,9 @@ export const EXHAUSTED_PCT = 100;
  * @property {number|null} finishedAt    epoch ms, when status is 'done'
  * @property {TokenCounts} tokens        cumulative for this agent
  * @property {TokenRate} rate
+ * @property {number|null} [context]     tokens in its context window as of its latest request
+ *                                       (what the model was sent: input + cache read + cache write);
+ *                                       null or absent = not known yet
  * @property {import('./question.mjs').Question|null} [question]   open AskUserQuestion: the agent
  *   waits for the user to pick an answer (status 'waiting'); null or absent otherwise
  */
@@ -135,6 +153,13 @@ export const EXHAUSTED_PCT = 100;
  * @property {{accent:number, accent2:number, variant:number}} style
  * @property {LimitView|null} limit      null: the plan reports no allowance of its own for this model
  * @property {number} heat               0..1 (0 when limit is null)
+ * @property {number} smoke              0..1: an allowance it draws on is projected to be used up before
+ *                                       the reset, so it smokes, thicker the closer that is (stages:
+ *                                       forecast.smokeStage). Its own allowance, or the session's or the
+ *                                       week's while an agent is on this model (not done, not asleep):
+ *                                       the worse of them. 0 when none runs out, or when it is not
+ *                                       powered (a machine on fire has its own smoke)
+ * @property {'model'|'session'|'weekly'|null} smokeFrom   whose allowance it smokes for (null without smoke)
  * @property {'idle'|'running'|'hot'|'fire'|'pitstop'|'emergency'} status
  * @property {boolean} powered           status is idle | running | hot
  * @property {number} speed              0..1 work rate from token throughput
@@ -166,7 +191,17 @@ export const EXHAUSTED_PCT = 100;
  * @property {Activity} activity
  * @property {'terminal'|'documents'|'inspection'} station   workstation prop for its role
  * @property {string} icon               one of ICONS in src/gfx/actors.mjs
- * @property {'happy'|'neutral'|'focused'|'sleepy'|'worried'|'shocked'} mood
+ * @property {'happy'|'neutral'|'focused'|'sleepy'|'worried'|'shocked'|'angry'} mood
+ *                                       angry: its context is close to contextLimit or over it
+ *                                       (how angry: angerStage)
+ * @property {number|null} context       tokens in its context; null = not known
+ * @property {number} contextWindow      context window of its model, in tokens (context.contextWindowOf)
+ * @property {number} contextLimit       what its context should stay within, in tokens: 400k on a
+ *                                       1M window, the whole window on a 200k one (context.contextLimitOf)
+ * @property {0|1|2|3} angerStage        0 calm, 1 angry (80 % of the limit), 2 furious (92 %),
+ *                                       3 raging (over the limit); see context.angerStage.
+ *                                       Set whatever its mood: one blocked, or asleep in the lounge,
+ *                                       is no less full, it just does not show it
  * @property {boolean} blocked           its machine cannot run right now (fire, pit stop, emergency)
  * @property {boolean} stale             no activity for STALE_AFTER_MS: it waits in the lounge
  * @property {string|null} tool
@@ -184,7 +219,8 @@ export const EXHAUSTED_PCT = 100;
  * @property {'info'|'warn'|'critical'} level
  * @property {'model'|'session'|'weekly'|'generator'|'telemetry'|'agent'} scope
  * @property {string|null} modelKey
- * @property {string} [agentId]         scope 'agent': the resident it is about (an open question)
+ * @property {string} [agentId]         scope 'agent': the resident it is about (an open question,
+ *                                       or a context close to the limit or over it)
  * @property {string} text               concrete: 'Central power will run out 18 hours before reset'
  */
 
@@ -197,7 +233,11 @@ export const EXHAUSTED_PCT = 100;
  * @property {MachineState[]} machines
  * @property {{limit:LimitView|null, status:'ok'|'warn'|'tripped'}} switchboard   the session limit
  * @property {{limit:LimitView|null, heat:number, status:'ok'|'hot'|'critical'|'meltdown',
- *             speed:number}} reactor                                             the weekly limit
+ *             smoke:number, smokeFrom:'session'|'weekly'|null,
+ *             speed:number}} reactor                                             the weekly limit.
+ *   smoke 0..1 (stages: forecast.smokeStage): a shared allowance is projected to be used up before
+ *   its reset. The session has no machine of its own, so it smokes from the reactor, like the
+ *   week does; smokeFrom names the one that smokes more (null without smoke).
  * @property {{present:boolean, running:boolean, utilization:number|null, usedCredits:number|null,
  *             monthlyLimit:number|null, currency:string|null}} generator         extra usage credits.
  *   utilization is a 0..1 FRACTION here (Limits.extra.utilization is 0..100 percent).
@@ -220,6 +260,12 @@ export const EXHAUSTED_PCT = 100;
  *   {type:'agent_left', id:string} |
  *   {type:'agent_model_changed', id:string, from:string, to:string} |
  *   {type:'agent_asked', id:string} |
+ *   {type:'agent_started', id:string} |                       it was waiting and works again
+ *   {type:'agent_stopped', id:string} |                       it was working and now waits for the user
+ *                                                             (one that stopped to ask is agent_asked alone)
+ *   {type:'agent_angrier', id:string, stage:1|2|3} |          its context grew into a higher anger stage
+ *   {type:'machine_smoking', modelKey:string, stage:1|2|3} |  a machine began to smoke for its own allowance, or smokes more
+ *   {type:'reactor_smoking', scope:'session'|'weekly', stage:1|2|3} |  so did the central reactor
  *   {type:'limit_warning', scope:'model'|'session'|'weekly', modelKey:string|null} |
  *   {type:'limit_reached', scope:'model'|'session'|'weekly', modelKey:string|null} |
  *   {type:'limit_reset', scope:'model'|'session'|'weekly', modelKey:string|null} |
