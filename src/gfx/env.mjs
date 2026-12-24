@@ -992,6 +992,29 @@ function animLounge(fb, x, y, w, h, t, o) {
     const sx = cmx - 1 + Math.round(Math.sin(p * 5 + i * 1.9 + Math.floor(t * 0.5 + i * 0.25)) * 1.3);
     fb.px(sx, my - 1 - Math.round(p * 7), p < 0.3 ? C.WHITE : p < 0.65 ? C.STEEL_LL : C.TAN);
   }
+  if (o.christmas) christmasTree(fb, x + 62, fy, t);
+}
+
+const TREE_LIGHTS = [C.RED_L, C.YELLOW, C.BLUE_L, C.WHITE];
+
+/** Christmas tree, 17 wide and 34 tall: fits between the sofa and the coffee corner. */
+function christmasTree(fb, cx, fy, t) {
+  fb.rect(cx - 1, fy - 6, 3, 3, C.LEATHER);
+  fb.rect(cx - 3, fy - 4, 7, 4, C.RED); fb.hline(cx - 3, fy - 4, 7, C.RED_L); fb.hline(cx - 2, fy - 1, 5, C.RED_D);
+  // three tiers of branches, the lowest first: [bottom row above the floor, rows, half width]
+  for (const [up, rows, half] of [[6, 10, 8], [14, 9, 6], [21, 9, 4]]) {
+    for (let j = 0; j < rows; j++) {
+      const hw = Math.round(half * (1 - j / rows)), y = fy - up - j;
+      fb.hline(cx - hw, y, 2 * hw + 1, j ? C.GREEN_D : C.GREEN_DD);
+      if (j) fb.hline(cx - hw, y, hw, C.GREEN);
+    }
+  }
+  // lights, taking turns to go dim
+  [[-5, 8], [0, 9], [5, 8], [-2, 12], [3, 12], [-3, 16], [2, 17], [0, 21], [-2, 23], [1, 26]].forEach(([dx, up], i) => {
+    fb.px(cx + dx, fy - up, (Math.floor(t * 1.5) + i) % 4 ? TREE_LIGHTS[i % 4] : C.AMBER_D);
+  });
+  // star
+  fb.hline(cx - 1, fy - 31, 3, C.YELLOW); fb.vline(cx, fy - 32, 3, C.YELLOW); fb.px(cx, fy - 31, C.WHITE);
 }
 
 // --- loading dock ----------------------------------------------------------------------
@@ -1283,9 +1306,10 @@ function roomLayer(w, h, kind, opts) {
  *   machine  factory bay: back wall panels, an accent stripe in opts.accent, wall hatches on
  *            both side walls where the belts enter at BELT_Y, floor markings for workstation cells
  *   reactor  tall hall (h = REACTOR_H): heavy concrete, gantry, floor grating, hazard edging
- * @param {{accent?:number, doorL?:boolean, doorR?:boolean, label?:string, seed?:number}} opts
+ * @param {{accent?:number, doorL?:boolean, doorR?:boolean, label?:string, seed?:number, christmas?:boolean}} opts
  *   doorL/doorR: cut a doorway (DOOR_H tall, from the floor) through that side wall.
  *   label: short room name stencilled on the back wall (e.g. 'FABLE', 'CONTROL').
+ *   christmas: a Christmas tree in the lounge.
  */
 export function drawRoom(fb, x, y, w, h, kind, t, opts = {}) {
   x |= 0; y |= 0; w |= 0; h |= 0;

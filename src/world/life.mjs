@@ -27,6 +27,7 @@ import { createItems } from './life-items.mjs';
 import { createBus, groundY } from './life-bus.mjs';
 import { createSheep } from './life-sheep.mjs';
 import { daylight, isDark } from './daylight.mjs';
+import { isChristmas } from './christmas.mjs';
 
 const WALK = 36;            // px/s
 const HURRY = 56;           // px/s once a trip has taken a while
@@ -530,6 +531,7 @@ export function createLife() {
       const st = c.state;
       if (!st || !c.layout) return;
       t = c.t; dt = c.dt; frame++;
+      look.santa = isChristmas(st.now);
       // The very first population is not put in place like after a layout change: it arrives.
       const first = !L;
       const relaid = first || c.relaid || L.key !== c.layout.key;

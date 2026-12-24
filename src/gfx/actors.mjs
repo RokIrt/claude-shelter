@@ -143,6 +143,15 @@ const HEADS = {
   ], KEY),
 };
 
+// Santa hat: 14 wide, 4 tall, its white brim on the top row of the head, the tip flopping
+// over at the back. It hides the antenna; the foreman wears it on top of the hard hat.
+const SANTA_HAT = sprite([
+  '.....RRR......',
+  '..RRRRRRr.....',
+  '.wwRRRRRRr....',
+  '.wwwwwwwwww...',
+], KEY);
+
 // Faces: 6x4 maps for the screen. E = eye, m = mouth / brow (dimmer), r = red.
 // `shut` is the blink frame, `alt` an occasional second frame (see drawResident).
 const FACES = {
@@ -427,6 +436,7 @@ const B_RUN = [runSpread('S', 'M'), runTuck('M', 'S'), runSpread('M', 'S'), runT
  *   teeth, a shudder now and then), 3 raging (red screen, shouting, trembling all the time).
  *   What goes on around the head (anger mark, steam) is drawTemper's.
  * @property {number} [seed]  per-resident integer so blinks and bobbing are not synchronised
+ * @property {boolean} [santa]  wears a Santa hat
  */
 
 // Each resident is painted into this scratch buffer, outlined, then blitted. PAD leaves
@@ -566,6 +576,8 @@ function paintResident(fb, cx, floorY, t, r) {
     else if (((t + ph * 5) % 2.2) < 0.12) lamp = C.WHITE;
     if (lamp >= 0) { const c = 6 + hx; fb.px(flip ? X1 - c : X0 + c, by + 2 + hy, lamp); }
   }
+
+  if (r.santa) fb.blit(SANTA_HAT, bx + (flip ? -hx : hx), by + (role === 'foreman' ? 0 : 1) + hy, opt);
 
   // Researcher's head-lamp: bright while reading, off while dozing.
   if (role === 'researcher') {
