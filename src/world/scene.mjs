@@ -13,6 +13,7 @@ import { hash } from '../gfx/fb.mjs';
 import * as G from '../gfx/geom.mjs';
 import { drawRock, drawSurface, drawRoom, drawShaft, drawBelt, drawPipe, drawCable } from '../gfx/env.mjs';
 import { daylight } from './daylight.mjs';
+import { isChristmas } from './christmas.mjs';
 import { drawMachine, MACHINE_ANCHORS } from '../gfx/machines.mjs';
 import { drawReactor, REACTOR_ANCHORS, drawSwitchboard, drawGenerator } from '../gfx/power.mjs';
 import { drawFire, drawSmoke, drawSparks, drawSteam, drawBeacon, drawPulse, drawGlow } from '../gfx/fx.mjs';
@@ -503,6 +504,7 @@ export function createScene() {
         o.doorL = rm.doorL; o.doorR = rm.doorR;
         o.label = rm.kind === 'machine' ? String(m ? m.label : rm.modelKey).slice(0, 10) : rm.kind;
         o.accent = m ? m.style?.accent : undefined;
+        o.christmas = isChristmas(s.now);
         drawRoom(fb, rm.x, rm.y, rm.w, rm.h, rm.kind, t, o);
 
         if (rm.kind === 'machine') {
